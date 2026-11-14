@@ -1,0 +1,4755 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  BarChart3,
+  Check,
+  CheckCircle2,
+  Copy,
+  Database,
+  Download,
+  Edit3,
+  Eraser,
+  ImagePlus,
+  KeyRound,
+  Landmark,
+  Lock,
+  LogOut,
+  Moon,
+  Package,
+  Percent,
+  Plus,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Star,
+  Sun,
+  Tag,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
+  Truck,
+  Type,
+  Undo2,
+  Upload,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  DEFAULT_SITE_CONTENT,
+  DEFAULT_STORE_CATEGORIES,
+  DEFAULT_STORE_SIZE_CHARTS,
+} from '../data/seedCatalog';
+import { BOOTSTRAPPED_ADMIN_EMAIL } from '../firebase';
+import type {
+  AdminUserRecord,
+  GarmentType,
+  MotifType,
+  Order,
+  OrderStatus,
+  Product,
+  ProductCategory,
+  ProductCustomSizeChart,
+  PromoCode,
+  SiteContent,
+  StoreCategory,
+  StoreConfig,
+  StoreSizeCharts,
+} from '../types/store';
+import { compressImageToDataUrl, removeBackgroundFromImage } from '../utils/imageUpload';
+import {
+  type DateRangePreset,
+  buildDefaultCustomSizeChartForProduct,
+  computePeriodComparison,
+  computeRevenueTrendSeries,
+  computeTopProducts,
+  computeTotalStockFromSizes,
+  filterOrders,
+  formatCurrency,
+  generateCategoryId,
+  getCategoryLabel,
+  getOrderStatusLabel,
+  getSizeStock,
+  getTotalProductStock,
+  hasLowStockWarning,
+  mergeSiteContent,
+  ordersToCsv,
+  resolveStoreCategories,
+  resolveStoreSizeCharts,
+  sanitizeCustomSizeChart,
+  syncSizeStockDraft,
+} from '../utils/storeLogic';
+import { MotifRenderer, ZyvesqueNavbarLogo } from './ChromeMotifs';
+
+type AdminTab = 'overview' | 'transfers' | 'inventory' | 'content' | 'bank' | 'access';
+type ContentGroup =
+  | 'all'
+  | 'nav'
+  | 'hero'
+  | 'catalog'
+  | 'lookbook'
+  | 'sizing'
+  | 'checkout'
+  | 'tracker';
+
+interface AdminDashboardProps {
+  user: User | null;
+  isAdmin: boolean;
+  authReady: boolean;
+  adminOrders: Order[];
+  products: Product[];
+  storeConfig: StoreConfig;
+  adminUsers: AdminUserRecord[];
+  onSignInGoogle: () => Promise<User | null>;
+  onSignOut: () => Promise<void>;
+  onBackToStore: () => void;
+  onUpdateOrderStatus: (
+    orderId: string,
+    status: OrderStatus,
+    adminNotes?: string
+  ) => Promise<{ stockAction: 'deducted' | 'restored' | 'none' } | void>;
+  onDeleteOrder: (orderId: string) => Promise<void>;
+  onUpsertProduct: (product: Product, isNew: boolean) => Promise<void>;
+  onDeleteProduct: (productId: string) => Promise<void>;
+  onSeedCatalog: () => Promise<void>;
+  onUpdateStoreConfig: (config: StoreConfig) => Promise<void>;
+  onAddAdminUser: (uid: string, email: string, role: 'admin' | 'owner') => Promise<void>;
+  onRemoveAdminUser: (uid: string) => Promise<void>;
+}
+
+interface ContentFieldMeta {
+  key: keyof SiteContent;
+  group: Exclude<ContentGroup, 'all'>;
+  label: string;
+  multiline?: boolean;
+}
+
+const CONTENT_FIELDS: ContentFieldMeta[] = [
+  // Цэс ба Хөл
+  { key: 'navCollection', group: 'nav', label: 'Дээд цэс: Цуглуулга' },
+  { key: 'navSizing', group: 'nav', label: 'Дээд цэс: Хэмжээ' },
+  { key: 'navTracker', group: 'nav', label: 'Дээд цэс: Захиалга шалгах' },
+  { key: 'navCartLabel', group: 'nav', label: 'Дээд цэс: Сагс товч' },
+  { key: 'footerTagline', group: 'nav', label: 'Хөл хэсэг: Брэндийн тайлбар' },
+  { key: 'instagramHandle', group: 'nav', label: 'Instagram: Хаягийн нэр (ж.нь @zyvesque)' },
+  { key: 'instagramUrl', group: 'nav', label: 'Instagram: Бүтэн холбоос (https://instagram.com/...)' },
+
+  // Эхлэл (Hero)
+  { key: 'heroRightLabel', group: 'hero', label: 'Эхлэл: Дээд шошго' },
+  { key: 'heroTitlePrefix', group: 'hero', label: 'Эхлэл: Гарчиг 1-р мөр' },
+  { key: 'heroTitleHighlight', group: 'hero', label: 'Эхлэл: Гарчиг тодотгол мөр' },
+  { key: 'heroTitleScript', group: 'hero', label: 'Эхлэл: Уран бичмэл гарчиг' },
+  { key: 'heroSubtitle', group: 'hero', label: 'Эхлэл: Дэлгэрэнгүй тайлбар', multiline: true },
+  { key: 'heroPrimaryCta', group: 'hero', label: 'Эхлэл: Үндсэн товч' },
+  { key: 'heroShowcaseFooter', group: 'hero', label: 'Эхлэл: Эмблем доод шошго' },
+  { key: 'heroRightTag', group: 'hero', label: 'Эхлэл карт: Шошго' },
+  { key: 'heroRightNote', group: 'hero', label: 'Эхлэл карт: Тайлбар текст' },
+
+  // Онцлох ба Цуглуулга
+  { key: 'featuredKicker', group: 'catalog', label: 'Онцлох хэсэг: Дээд мөр' },
+  { key: 'featuredTitle', group: 'catalog', label: 'Онцлох хэсэг: Гарчиг' },
+  { key: 'featuredScript', group: 'catalog', label: 'Онцлох хэсэг: Тодотгол үг' },
+  { key: 'featuredViewAllLabel', group: 'catalog', label: 'Онцлох хэсэг: Бүгдийг үзэх товч' },
+  { key: 'featuredRemainingPrefix', group: 'catalog', label: 'Онцлох хэсэг: Үлдсэн загвар угтвар' },
+  { key: 'featuredRemainingSuffix', group: 'catalog', label: 'Онцлох хэсэг: Үлдсэн загвар дагавар' },
+  { key: 'collectionKicker', group: 'catalog', label: 'Цуглуулгын хуудас: Дээд мөр' },
+  { key: 'collectionTitle', group: 'catalog', label: 'Цуглуулгын хуудас: Гарчиг' },
+  { key: 'collectionScript', group: 'catalog', label: 'Цуглуулгын хуудас: Тодотгол үг' },
+  { key: 'collectionSubtitle', group: 'catalog', label: 'Цуглуулгын хуудас: Тайлбар', multiline: true },
+  { key: 'collectionBackHomeLabel', group: 'catalog', label: 'Цуглуулгын хуудас: Буцах холбоос' },
+  { key: 'collectionCountPrefix', group: 'catalog', label: 'Цуглуулга: Нийт тооны шошго' },
+  { key: 'collectionResultPrefix', group: 'catalog', label: 'Цуглуулга: Илэрцийн шошго' },
+  { key: 'collectionSearchPlaceholder', group: 'catalog', label: 'Цуглуулга: Хайлтын талбарын санамж' },
+  { key: 'collectionAllCategoryLabel', group: 'catalog', label: 'Ангилал: Бүгд товч' },
+  { key: 'categoryOuterwearLabel', group: 'catalog', label: 'Ангилал: Гадуур хувцас' },
+  { key: 'categoryHoodiesLabel', group: 'catalog', label: 'Ангилал: Хүүди' },
+  { key: 'categoryTeesLabel', group: 'catalog', label: 'Ангилал: Футболк' },
+  { key: 'categoryBottomsLabel', group: 'catalog', label: 'Ангилал: Өмд' },
+  { key: 'categoryAccessoriesLabel', group: 'catalog', label: 'Ангилал: Аксессуар' },
+  { key: 'collectionEmptyTitle', group: 'catalog', label: 'Цуглуулга: Бараа олдоогүй гарчиг' },
+  { key: 'collectionEmptyHint', group: 'catalog', label: 'Цуглуулга: Бараа олдоогүй тайлбар' },
+  { key: 'collectionClearFilterBtn', group: 'catalog', label: 'Цуглуулга: Шүүлтүүр цэвэрлэх товч' },
+  { key: 'productDetailBtn', group: 'catalog', label: 'Барааны карт: Дэлгэрэнгүй товч' },
+  { key: 'productAddBtn', group: 'catalog', label: 'Барааны карт: Сагсанд нэмэх товч' },
+  { key: 'productOutOfStockLabel', group: 'catalog', label: 'Барааны карт: Дууссан шошго' },
+  { key: 'productStockLeftSuffix', group: 'catalog', label: 'Барааны карт: Үлдэгдлийн дагавар' },
+
+  // Захиалах заавар
+  { key: 'lookbookKicker', group: 'lookbook', label: 'Захиалах заавар: Дээд мөр' },
+  { key: 'lookbookTitle', group: 'lookbook', label: 'Захиалах заавар: Гарчиг' },
+  { key: 'lookbookScript', group: 'lookbook', label: 'Захиалах заавар: Тодотгол үг' },
+  { key: 'lookbookIntro', group: 'lookbook', label: 'Захиалах заавар: Танилцуулга текст', multiline: true },
+  { key: 'lookbookStep1Title', group: 'lookbook', label: 'Алхам 1: Гарчиг' },
+  { key: 'lookbookStep1Body', group: 'lookbook', label: 'Алхам 1: Тайлбар', multiline: true },
+  { key: 'guideStep1Badge', group: 'lookbook', label: 'Алхам 1 карт: Дээд шошго' },
+  { key: 'guideStep1CardTitle', group: 'lookbook', label: 'Алхам 1 карт: Гарчиг' },
+  { key: 'guideStep1CardNote', group: 'lookbook', label: 'Алхам 1 карт: Доод тайлбар', multiline: true },
+  { key: 'lookbookStep2Title', group: 'lookbook', label: 'Алхам 2: Гарчиг' },
+  { key: 'lookbookStep2Body', group: 'lookbook', label: 'Алхам 2: Тайлбар', multiline: true },
+  { key: 'guideStep2Badge', group: 'lookbook', label: 'Алхам 2 карт: Дээд шошго' },
+  { key: 'guideStep2BankLabel', group: 'lookbook', label: 'Алхам 2 карт: Банк мөрийн нэр' },
+  { key: 'guideStep2AccountLabel', group: 'lookbook', label: 'Алхам 2 карт: Данс мөрийн нэр' },
+  { key: 'guideStep2HolderLabel', group: 'lookbook', label: 'Алхам 2 карт: Эзэмшигч мөрийн нэр' },
+  { key: 'guideStep2MemoTitle', group: 'lookbook', label: 'Алхам 2 карт: Гүйлгээний утга гарчиг' },
+  { key: 'guideStep2MemoExample', group: 'lookbook', label: 'Алхам 2 карт: Утгын жишээ текст' },
+  { key: 'guideStep2MemoHint', group: 'lookbook', label: 'Алхам 2 карт: Санамж тайлбар', multiline: true },
+  { key: 'guideStep2FooterLeft', group: 'lookbook', label: 'Алхам 2 карт: Доод зүүн шошго' },
+  { key: 'guideStep2FooterRight', group: 'lookbook', label: 'Алхам 2 карт: Доод баруун шошго' },
+  { key: 'lookbookStep3Title', group: 'lookbook', label: 'Алхам 3: Гарчиг' },
+  { key: 'lookbookStep3Body', group: 'lookbook', label: 'Алхам 3: Тайлбар', multiline: true },
+  { key: 'guideStep3Badge', group: 'lookbook', label: 'Алхам 3 карт: Дээд шошго' },
+  { key: 'guideStep3Check1', group: 'lookbook', label: 'Алхам 3 карт: Шалгалтын алхам 1' },
+  { key: 'guideStep3Check2', group: 'lookbook', label: 'Алхам 3 карт: Шалгалтын алхам 2' },
+  { key: 'guideStep3CardNote', group: 'lookbook', label: 'Алхам 3 карт: Доод тайлбар', multiline: true },
+
+  // Хэмжээ
+  { key: 'sizingBackHomeLabel', group: 'sizing', label: 'Хэмжээ хуудас: Буцах холбоос' },
+  { key: 'sizingKicker', group: 'sizing', label: 'Хэмжээ хуудас: Дээд мөр' },
+  { key: 'sizingTitle', group: 'sizing', label: 'Хэмжээ хуудас: Гарчиг' },
+  { key: 'sizingScript', group: 'sizing', label: 'Хэмжээ хуудас: Тодотгол үг' },
+  { key: 'sizingSubtitle', group: 'sizing', label: 'Хэмжээ хуудас: Тайлбар', multiline: true },
+  { key: 'sizingBadge', group: 'sizing', label: 'Хэмжээ хуудас: Баруун шошго' },
+  { key: 'sizingCalcTitle', group: 'sizing', label: 'Тооцоолуур: Гарчиг' },
+  { key: 'sizingCalcSubtitle', group: 'sizing', label: 'Тооцоолуур: Тайлбар', multiline: true },
+  { key: 'sizingHeightLabel', group: 'sizing', label: 'Тооцоолуур: Өндрийн шошго' },
+  { key: 'sizingWeightLabel', group: 'sizing', label: 'Тооцоолуур: Жингийн шошго' },
+  { key: 'sizingGarmentPickTitle', group: 'sizing', label: 'Тооцоолуур: Хувцас сонгох гарчиг' },
+  { key: 'sizingResultKicker', group: 'sizing', label: 'Тооцоолуур: Үр дүнгийн дээд мөр' },
+  { key: 'sizingResultLabel', group: 'sizing', label: 'Тооцоолуур: Таарах размерын тайлбар' },
+  { key: 'sizingAddSizeCtaSuffix', group: 'sizing', label: 'Тооцоолуур: Сагсанд нэмэх товчны дагавар' },
+  { key: 'sizingInspectBtn', group: 'sizing', label: 'Тооцоолуур: Загвар үзэх товч' },
+  { key: 'sizingChartKicker', group: 'sizing', label: 'Хэмжээний хүснэгт: Дээд мөр' },
+  { key: 'sizingChartTitle', group: 'sizing', label: 'Хэмжээний хүснэгт: Гарчиг' },
+  { key: 'sizingTabTops', group: 'sizing', label: 'Хүснэгт таб: Хүүди ба Куртка' },
+  { key: 'sizingTabTees', group: 'sizing', label: 'Хүснэгт таб: Футболк' },
+  { key: 'sizingTabBottoms', group: 'sizing', label: 'Хүснэгт таб: Өмд' },
+  { key: 'sizingTabAccessories', group: 'sizing', label: 'Хүснэгт таб: Аксессуар' },
+
+  // Сагс, Төлбөр & Барааны цонх
+  { key: 'productModalFabricLabel', group: 'checkout', label: 'Барааны цонх: Даавууны шошго' },
+  { key: 'productModalStockLabel', group: 'checkout', label: 'Барааны цонх: Үлдэгдлийн шошго' },
+  { key: 'productModalSizeLabel', group: 'checkout', label: 'Барааны цонх: Хэмжээ сонгох гарчиг' },
+  { key: 'productModalCalcLinkLabel', group: 'checkout', label: 'Барааны цонх: Хэмжээ тооцоолох холбоос' },
+  { key: 'productModalDeliveryNote', group: 'checkout', label: 'Барааны цонх: Доод тайлбар' },
+  { key: 'cartTitle', group: 'checkout', label: 'Сагсны цонх: Гарчиг' },
+  { key: 'cartEmptyTitle', group: 'checkout', label: 'Хоосон сагс: Гарчиг' },
+  { key: 'cartEmptyBody', group: 'checkout', label: 'Хоосон сагс: Тайлбар', multiline: true },
+  { key: 'cartEmptyCta', group: 'checkout', label: 'Хоосон сагс: Цуглуулга үзэх товч' },
+  { key: 'cartCheckoutTitle', group: 'checkout', label: 'Төлбөрийн цонх: Гарчиг' },
+  { key: 'cartBankCardTitle', group: 'checkout', label: 'Төлбөрийн цонх: Банкны данс гарчиг' },
+  { key: 'checkoutMemoTitle', group: 'checkout', label: 'Төлбөрийн цонх: Утга анхааруулга гарчиг' },
+  { key: 'checkoutMemoBody', group: 'checkout', label: 'Төлбөрийн цонх: Утга анхааруулга тайлбар', multiline: true },
+  { key: 'cartShippingSectionTitle', group: 'checkout', label: 'Төлбөрийн цонх: Хүргэлтийн хэсэг гарчиг' },
+  { key: 'cartTransferSectionTitle', group: 'checkout', label: 'Төлбөрийн цонх: Шилжүүлгийн хэсэг гарчиг' },
+  { key: 'cartMemoConfirmText', group: 'checkout', label: 'Төлбөрийн цонх: Баталгаажуулах чагт текст', multiline: true },
+  { key: 'cartSubtotalLabel', group: 'checkout', label: 'Сагс/Төлбөр: Барааны дүн шошго' },
+  { key: 'cartShippingLabel', group: 'checkout', label: 'Сагс/Төлбөр: Хүргэлтийн шошго' },
+  { key: 'cartFreeShippingLabel', group: 'checkout', label: 'Сагс/Төлбөр: Үнэгүй хүргэлт үг' },
+  { key: 'cartTotalLabel', group: 'checkout', label: 'Сагс/Төлбөр: Нийт дүн шошго' },
+  { key: 'cartProceedBtn', group: 'checkout', label: 'Сагсны цонх: Үргэлжлүүлэх товч' },
+  { key: 'cartReceiptTitle', group: 'checkout', label: 'Захиалгын баримт: Гарчиг' },
+  { key: 'cartReceiptBadge', group: 'checkout', label: 'Захиалгын баримт: Дээд шошго' },
+  { key: 'cartReceiptTrackBtn', group: 'checkout', label: 'Захиалгын баримт: Хянах товч' },
+  { key: 'cartReceiptContinueBtn', group: 'checkout', label: 'Захиалгын баримт: Үргэлжлүүлэх товч' },
+  { key: 'noRefundPolicyTitle', group: 'checkout', label: 'Бодлого: Буцаахгүй нөхцөл гарчиг' },
+  { key: 'noRefundPolicyText', group: 'checkout', label: 'Бодлого: Буцаахгүй нөхцөл тайлбар', multiline: true },
+
+  // Хянагч & Төлөв
+  { key: 'trackerTitle', group: 'tracker', label: 'Захиалга хянагч: Гарчиг' },
+  { key: 'trackerGuestSubtitle', group: 'tracker', label: 'Захиалга хянагч: Зочны тайлбар' },
+  { key: 'trackerSearchPlaceholder', group: 'tracker', label: 'Захиалга хянагч: Хайлтын талбарын санамж' },
+  { key: 'trackerLoginBtn', group: 'tracker', label: 'Захиалга хянагч: Нэвтрэх товч' },
+  { key: 'trackerEmptyTitle', group: 'tracker', label: 'Захиалга хянагч: Хоосон үеийн гарчиг' },
+  { key: 'trackerEmptyBody', group: 'tracker', label: 'Захиалга хянагч: Хоосон үеийн тайлбар', multiline: true },
+  { key: 'statusPendingLabel', group: 'tracker', label: 'Захиалгын төлөв: Шалгагдаж байна' },
+  { key: 'statusVerifiedLabel', group: 'tracker', label: 'Захиалгын төлөв: Баталгаажсан' },
+  { key: 'statusShippedLabel', group: 'tracker', label: 'Захиалгын төлөв: Илгээгдсэн' },
+  { key: 'statusCancelledLabel', group: 'tracker', label: 'Захиалгын төлөв: Цуцлагдсан' },
+];
+
+const CONTENT_GROUPS: Array<{ id: ContentGroup; label: string }> = [
+  { id: 'all', label: 'Бүх текст' },
+  { id: 'nav', label: 'Цэс ба Хөл' },
+  { id: 'hero', label: 'Эхлэл хэсэг' },
+  { id: 'catalog', label: 'Онцлох & Цуглуулга' },
+  { id: 'lookbook', label: 'Захиалах заавар' },
+  { id: 'sizing', label: 'Хэмжээ' },
+  { id: 'checkout', label: 'Сагс & Төлбөр' },
+  { id: 'tracker', label: 'Хянагч & Төлөв' },
+];
+
+interface ProductDraft {
+  id?: string;
+  name: string;
+  sku: string;
+  category: ProductCategory;
+  price: string;
+  stock: string;
+  sizeStock: Record<string, number>;
+  featured: boolean;
+  displayOrder?: number;
+  fabricSpec: string;
+  garmentType: GarmentType;
+  motifType: MotifType;
+  dropTag: string;
+  sizesText: string;
+  description: string;
+  imageUrl: string;
+  galleryUrls: string[];
+  useCustomSizeChart: boolean;
+  customSizeChart?: ProductCustomSizeChart;
+  active: boolean;
+}
+
+function defaultVisualsForCategory(category: ProductCategory): {
+  garmentType: GarmentType;
+  motifType: MotifType;
+} {
+  switch (category) {
+    case 'Outerwear':
+      return { garmentType: 'jacket', motifType: 'spike' };
+    case 'Tees':
+      return { garmentType: 'tee', motifType: 'fluid' };
+    case 'Bottoms':
+      return { garmentType: 'cargo', motifType: 'reticle' };
+    case 'Accessories':
+      return { garmentType: 'cap', motifType: 'crest' };
+    case 'Hoodies':
+    default:
+      return { garmentType: 'hoodie', motifType: 'chain' };
+  }
+}
+
+function generateInternalSku(category: ProductCategory): string {
+  const prefixMap: Record<string, string> = {
+    Outerwear: 'JKT',
+    Hoodies: 'HOD',
+    Tees: 'TEE',
+    Bottoms: 'CRG',
+    Accessories: 'ACC',
+  };
+  const customPrefix =
+    category
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .toUpperCase()
+      .slice(0, 3) || 'ITM';
+  const prefix = prefixMap[category] ?? customPrefix;
+  const suffix = Date.now().toString(36).toUpperCase().slice(-5);
+  return `ZYV-${prefix}-${suffix}`;
+}
+
+function emptyProductDraft(defaultCategory: ProductCategory = 'Hoodies'): ProductDraft {
+  const defaultSizes =
+    defaultCategory === 'Accessories'
+      ? ['OS']
+      : defaultCategory === 'Bottoms'
+      ? ['28', '30', '32', '34']
+      : ['S', 'M', 'L', 'XL'];
+  const sizeStock = syncSizeStockDraft(defaultSizes, undefined, 20);
+  return {
+    name: '',
+    sku: '',
+    category: defaultCategory,
+    price: '290000',
+    stock: String(computeTotalStockFromSizes(sizeStock, defaultSizes)),
+    sizeStock,
+    featured: false,
+    displayOrder: undefined,
+    fabricSpec: '500 GSM Нягт Даавуу',
+    garmentType: 'hoodie',
+    motifType: 'chain',
+    dropTag: 'Цуврал 04',
+    sizesText: defaultSizes.join(', '),
+    description: 'Zyvesque улирлын хүнд жингийн тусгай оёдлын хувцас.',
+    imageUrl: '',
+    galleryUrls: [],
+    useCustomSizeChart: false,
+    customSizeChart: undefined,
+    active: true,
+  };
+}
+
+function draftFromProduct(p: Product): ProductDraft {
+  const sizeStock = syncSizeStockDraft(p.sizes, p.sizeStock, p.stock);
+  return {
+    id: p.id,
+    name: p.name,
+    sku: p.sku,
+    category: p.category,
+    price: String(p.price),
+    stock: String(computeTotalStockFromSizes(sizeStock, p.sizes)),
+    sizeStock,
+    featured: Boolean(p.featured),
+    displayOrder: p.displayOrder,
+    fabricSpec: p.fabricSpec,
+    garmentType: p.garmentType,
+    motifType: p.motifType,
+    dropTag: p.dropTag ?? '',
+    sizesText: p.sizes.join(', '),
+    description: p.description,
+    imageUrl: p.imageUrl ?? '',
+    galleryUrls: p.galleryUrls ? [...p.galleryUrls] : [],
+    useCustomSizeChart: Boolean(p.customSizeChart),
+    customSizeChart: p.customSizeChart
+      ? sanitizeCustomSizeChart(p.customSizeChart)
+      : undefined,
+    active: p.active,
+  };
+}
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  user,
+  isAdmin,
+  authReady,
+  adminOrders,
+  products,
+  storeConfig,
+  adminUsers,
+  onSignInGoogle,
+  onSignOut,
+  onBackToStore,
+  onUpdateOrderStatus,
+  onDeleteOrder,
+  onUpsertProduct,
+  onDeleteProduct,
+  onSeedCatalog,
+  onUpdateStoreConfig,
+  onAddAdminUser,
+  onRemoveAdminUser,
+}) => {
+  const [calmLight, setCalmLight] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('zyv-admin-theme') === 'light';
+    } catch {
+      return false;
+    }
+  });
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [adminNoteInput, setAdminNoteInput] = useState('');
+  const [busyAction, setBusyAction] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<string | null>(null);
+
+  // Inventory Product Editor state (null = hidden, 'new' = creating, string = editing id)
+  const [editorMode, setEditorMode] = useState<'closed' | 'new' | 'edit'>('closed');
+  const [productDraft, setProductDraft] = useState<ProductDraft>(() => emptyProductDraft());
+  const [prevPrimaryImageUrl, setPrevPrimaryImageUrl] = useState<string | null>(null);
+  const [primaryUrlInput, setPrimaryUrlInput] = useState('');
+  const [galleryUrlInput, setGalleryUrlInput] = useState('');
+
+  // Overview & Inventory Filter state
+  const [dateRange, setDateRange] = useState<DateRangePreset>('all');
+  const [inventorySearch, setInventorySearch] = useState('');
+  const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState<'All' | ProductCategory>('All');
+  const [inventoryStockFilter, setInventoryStockFilter] = useState<'all' | 'low' | 'out'>('all');
+
+  // Storefront Text, Size Charts & Category Editor state
+  const [contentGroup, setContentGroup] = useState<ContentGroup>('all');
+  const [contentSearch, setContentSearch] = useState('');
+  const [contentForm, setContentForm] = useState<SiteContent>(() =>
+    mergeSiteContent(storeConfig.siteContent)
+  );
+  const [sizeChartsForm, setSizeChartsForm] = useState<StoreSizeCharts>(() =>
+    resolveStoreSizeCharts(storeConfig)
+  );
+  const [sizeChartEditTab, setSizeChartEditTab] = useState<'tops' | 'tees' | 'bottoms' | 'accessories'>('tops');
+  const [categoriesForm, setCategoriesForm] = useState<StoreCategory[]>(() =>
+    resolveStoreCategories(storeConfig)
+  );
+  const [newCategoryLabel, setNewCategoryLabel] = useState('');
+  const [showCategoryManager, setShowCategoryManager] = useState(false);
+
+  // Bank & Promo Settings Form state
+  const [bankForm, setBankForm] = useState<StoreConfig>(storeConfig);
+  const [newPromoCode, setNewPromoCode] = useState('');
+  const [newPromoType, setNewPromoType] = useState<'percent' | 'fixed'>('percent');
+  const [newPromoValue, setNewPromoValue] = useState('10');
+  const [newPromoMinSubtotal, setNewPromoMinSubtotal] = useState('100000');
+
+  useEffect(() => {
+    setContentForm(mergeSiteContent(storeConfig.siteContent));
+    setSizeChartsForm(resolveStoreSizeCharts(storeConfig));
+    setCategoriesForm(resolveStoreCategories(storeConfig));
+    setBankForm(storeConfig);
+  }, [storeConfig]);
+
+  // Admin Access Form state
+  const [newAdminUid, setNewAdminUid] = useState('');
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminRole, setNewAdminRole] = useState<'admin' | 'owner'>('admin');
+
+  const toggleAdminTheme = () => {
+    setCalmLight((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('zyv-admin-theme', next ? 'light' : 'dark');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  // Low eye-strain palette tokens (matte slate dark OR soft warm-cool paper light)
+  const t = calmLight
+    ? {
+        canvas: 'bg-[#F4F5F8] text-[#1D2230]',
+        panel: 'bg-[#FFFFFF] border-[#E1E5EF]',
+        card: 'bg-[#FFFFFF] border-[#E1E5EF]',
+        subCard: 'bg-[#F8F9FC] border-[#E4E7F0]',
+        tableHead: 'bg-[#F6F7FB] text-[#5B6278]',
+        rowHover: 'hover:bg-[#F5F6FA]',
+        rowActive: 'bg-[#ECEBFA]',
+        borderSoft: 'border-[#E7EAF3]',
+        divide: 'divide-[#EAEDF5]',
+        textPrimary: 'text-[#1D2230]',
+        textMuted: 'text-[#5E657B]',
+        textFaint: 'text-[#7B8298]',
+        accentText: 'text-[#554DC2]',
+        btnPrimary: 'bg-[#5A52C8] text-white hover:bg-[#4C44B8]',
+        btnSecondary:
+          'border border-[#D5DAE8] bg-[#FFFFFF] text-[#2A3042] hover:bg-[#F1F3F9]',
+        input:
+          'border-[#D4D9E6] bg-[#FFFFFF] text-[#1D2230] placeholder-[#8A91A8] focus:border-[#5A52C8] focus:outline-none',
+        navIdle: 'text-[#565D75] hover:bg-[#F0F2F8] hover:text-[#1D2230]',
+        navActive: 'bg-[#ECEBFA] text-[#453DB2] font-semibold',
+        toastOk: 'border-emerald-300 bg-emerald-50 text-emerald-900',
+        toastErr: 'border-rose-300 bg-rose-50 text-rose-900',
+        status: {
+          pending_verification: 'text-amber-700',
+          verified: 'text-emerald-700',
+          shipped: 'text-[#554DC2]',
+          cancelled: 'text-rose-700',
+        } as Record<OrderStatus, string>,
+      }
+    : {
+        canvas: 'bg-[#12141D] text-[#DFE3EE]',
+        panel: 'bg-[#181B26] border-[#292E40]',
+        card: 'bg-[#181B26] border-[#292E40]',
+        subCard: 'bg-[#1D212E] border-[#2D3347]',
+        tableHead: 'bg-[#151822] text-[#959CB3]',
+        rowHover: 'hover:bg-[#1E2230]',
+        rowActive: 'bg-[#252840]',
+        borderSoft: 'border-[#252A3B]',
+        divide: 'divide-[#242838]',
+        textPrimary: 'text-[#E3E7F2]',
+        textMuted: 'text-[#9BA2B8]',
+        textFaint: 'text-[#767D94]',
+        accentText: 'text-[#A29DF0]',
+        btnPrimary: 'bg-[#6F68D8] text-white hover:bg-[#7E77E5]',
+        btnSecondary:
+          'border border-[#31374C] bg-[#1D212E] text-[#DFE3EE] hover:border-[#6F68D8] hover:bg-[#232838]',
+        input:
+          'border-[#31374C] bg-[#131620] text-[#E3E7F2] placeholder-[#6D748C] focus:border-[#7B74E0] focus:outline-none',
+        navIdle: 'text-[#9BA2B8] hover:bg-[#202433] hover:text-[#E3E7F2]',
+        navActive: 'bg-[#282B42] text-[#C5C1FA] font-semibold',
+        toastOk: 'border-emerald-500/30 bg-emerald-950/40 text-emerald-200',
+        toastErr: 'border-rose-500/30 bg-rose-950/40 text-rose-200',
+        status: {
+          pending_verification: 'text-amber-300',
+          verified: 'text-emerald-300',
+          shipped: 'text-[#A8A3F5]',
+          cancelled: 'text-rose-300',
+        } as Record<OrderStatus, string>,
+      };
+
+  const activeCategories = useMemo(() => resolveStoreCategories(storeConfig), [storeConfig]);
+  const periodComparison = useMemo(
+    () => computePeriodComparison(adminOrders, dateRange, activeCategories),
+    [adminOrders, dateRange, activeCategories]
+  );
+  const metrics = periodComparison.current;
+  const allTimePendingCount = useMemo(
+    () => adminOrders.filter((o) => o.status === 'pending_verification').length,
+    [adminOrders]
+  );
+  const trendSeries = useMemo(
+    () => computeRevenueTrendSeries(adminOrders, dateRange),
+    [adminOrders, dateRange]
+  );
+  const topProducts = useMemo(
+    () => computeTopProducts(periodComparison.currentOrders, 5),
+    [periodComparison.currentOrders]
+  );
+  const filteredOrders = useMemo(
+    () => filterOrders(adminOrders, { status: statusFilter, query: searchQuery }),
+    [adminOrders, statusFilter, searchQuery]
+  );
+  const lowStockProducts = useMemo(
+    () => products.filter((p) => hasLowStockWarning(p, 3)),
+    [products]
+  );
+  const outOfStockCount = useMemo(
+    () => products.filter((p) => getTotalProductStock(p) <= 0).length,
+    [products]
+  );
+  const filteredInventoryProducts = useMemo(() => {
+    const q = inventorySearch.trim().toLowerCase();
+    return products.filter((p) => {
+      if (inventoryCategoryFilter !== 'All' && p.category !== inventoryCategoryFilter) return false;
+      if (inventoryStockFilter === 'low' && !hasLowStockWarning(p, 3)) return false;
+      if (inventoryStockFilter === 'out' && getTotalProductStock(p) > 0) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        p.fabricSpec.toLowerCase().includes(q)
+      );
+    });
+  }, [products, inventorySearch, inventoryCategoryFilter, inventoryStockFilter]);
+
+  const filteredContentFields = useMemo(() => {
+    const q = contentSearch.trim().toLowerCase();
+    return CONTENT_FIELDS.filter((field) => {
+      if (contentGroup !== 'all' && field.group !== contentGroup) return false;
+      if (!q) return true;
+      const val = contentForm[field.key] ?? '';
+      return field.label.toLowerCase().includes(q) || val.toLowerCase().includes(q);
+    });
+  }, [contentGroup, contentSearch, contentForm]);
+
+  const selectedOrder =
+    adminOrders.find((o) => o.id === selectedOrderId) ?? filteredOrders[0] ?? null;
+
+  const canAccessConsole = Boolean(authReady && user && user.emailVerified && isAdmin);
+
+  const showToast = (msg: string) => {
+    setFeedbackMsg(msg);
+    setErrorMsg(null);
+    setTimeout(() => setFeedbackMsg(null), 3400);
+  };
+
+  const handleCopy = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      setCopiedKey(null);
+    }
+  };
+
+  const handleDownloadCsv = (ordersToExport: Order[]) => {
+    const csv = ordersToCsv(ordersToExport, contentForm);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `zyvesque-borluulalt-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    showToast(`${ordersToExport.length} захиалгын мэдээллийг CSV файлаар татлаа.`);
+  };
+
+  // Calm Private Owner Sign-In Gate (no starfield animation or stark neon glare)
+  if (!canAccessConsole) {
+    return (
+      <div className={`min-h-screen ${t.canvas}`}>
+        <header className={`border-b px-6 py-4 ${t.panel}`}>
+          <div className="mx-auto flex max-w-[1100px] items-center justify-between">
+            <button
+              type="button"
+              onClick={onBackToStore}
+              className={`inline-flex items-center gap-2 text-xs font-medium cursor-pointer ${t.textMuted} hover:underline`}
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Дэлгүүр рүү буцах</span>
+            </button>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={toggleAdminTheme}
+                aria-label={calmLight ? 'Зөөлөн харанхуй горим' : 'Гэрэлтэй горим'}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+              >
+                {calmLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+                <span>{calmLight ? 'Зөөлөн бараан' : 'Гэгээлэг горим'}</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto flex max-w-md flex-col items-center px-6 py-20 text-center">
+          <div className={`w-full rounded-xl border p-8 ${t.card}`}>
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-[#6F68D8]/30 bg-[#6F68D8]/10">
+              <Lock className={`h-5 w-5 ${t.accentText}`} aria-hidden="true" />
+            </div>
+            <div className="mt-4 flex justify-center">
+              <ZyvesqueNavbarLogo className="h-9 w-auto" />
+            </div>
+            <h1 className={`mt-4 text-xl font-semibold ${t.textPrimary}`}>
+              Zyvesque Админ Самбар
+            </h1>
+            <p className={`mt-2 text-sm leading-relaxed ${t.textMuted}`}>
+              Зөвхөн эзэмшигчийн{' '}
+              <span className={`font-mono-data ${t.accentText}`}>{BOOTSTRAPPED_ADMIN_EMAIL}</span>{' '}
+              бүртгэл болон зөвшөөрөгдсөн админууд нэвтэрнэ.
+            </p>
+
+            {!authReady ? (
+              <p className={`mt-6 text-xs ${t.textMuted}`}>Эрх шалгаж байна...</p>
+            ) : (
+              <>
+                {user && !isAdmin && (
+                  <div role="alert" className={`mt-5 rounded-lg border p-3 text-xs ${t.toastErr}`}>
+                    Хандах эрхгүй: <span className="font-mono-data">{user.email}</span> нь админ
+                    жагсаалтад бүртгэлгүй байна.
+                  </div>
+                )}
+
+                {user && !user.emailVerified && (
+                  <div
+                    role="alert"
+                    className="mt-5 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-300"
+                  >
+                    Google имэйл хаягаа баталгаажуулсны дараа нэвтэрнэ үү.
+                  </div>
+                )}
+
+                <div className="mt-6 space-y-3">
+                  {!user ? (
+                    <button
+                      type="button"
+                      onClick={() => void onSignInGoogle()}
+                      className={`w-full rounded-lg px-5 py-3 text-xs font-semibold transition-colors cursor-pointer ${t.btnPrimary}`}
+                    >
+                      Google эрхээр нэвтрэх
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void onSignOut()}
+                      className={`w-full rounded-lg px-5 py-2.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                    >
+                      Гарах ба өөр бүртгэл сонгох
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  const handleStatusChange = async (order: Order, nextStatus: OrderStatus) => {
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await onUpdateOrderStatus(
+        order.id,
+        nextStatus,
+        adminNoteInput || order.adminNotes
+      );
+      setAdminNoteInput('');
+      const stockNote =
+        res && res.stockAction === 'deducted'
+          ? ' (Үлдэгдэл агуулахаас хасагдлаа)'
+          : res && res.stockAction === 'restored'
+          ? ' (Үлдэгдэл агуулахад буцаагдлаа)'
+          : '';
+      showToast(
+        `${order.orderNumber} захиалгын төлөв «${getOrderStatusLabel(
+          nextStatus,
+          contentForm
+        )}» болж шинэчлэгдлээ.${stockNote}`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Захиалгын төлөв шинэчлэхэд алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleDeleteOrderConfirm = async (order: Order) => {
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onDeleteOrder(order.id);
+      setConfirmDeleteOrderId(null);
+      setSelectedOrderId(null);
+      showToast(`${order.orderNumber} захиалга устгагдлаа.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Захиалга устгахад алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handlePrimaryPhotoUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingPhoto(true);
+    setErrorMsg(null);
+    try {
+      const dataUrl = await compressImageToDataUrl(file, { maxDim: 820, maxChars: 135000 });
+      setPrevPrimaryImageUrl(null);
+      setProductDraft((d) => ({ ...d, imageUrl: dataUrl }));
+      showToast('Үндсэн зураг оновчлогдож орлоо. Хадгалах товчийг дарж баталгаажуулна уу.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Зураг ачаалахад алдаа гарлаа.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleRemovePrimaryBg = async () => {
+    if (!productDraft.imageUrl) return;
+    setUploadingPhoto(true);
+    setErrorMsg(null);
+    try {
+      const before = productDraft.imageUrl;
+      const cutout = await removeBackgroundFromImage(before, { maxDim: 820, maxChars: 135000 });
+      setPrevPrimaryImageUrl(before);
+      setProductDraft((d) => ({ ...d, imageUrl: cutout }));
+      showToast('Зургийн арын дэвсгэрийг арилгалаа. Хадгалах товчийг дарж баталгаажуулна уу.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Дэвсгэр арилгахад алдаа гарлаа.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleRemoveGalleryBg = async (index: number) => {
+    const src = productDraft.galleryUrls[index];
+    if (!src) return;
+    setUploadingPhoto(true);
+    setErrorMsg(null);
+    try {
+      const cutout = await removeBackgroundFromImage(src, { maxDim: 780, maxChars: 120000 });
+      setProductDraft((d) => ({
+        ...d,
+        galleryUrls: d.galleryUrls.map((u, i) => (i === index ? cutout : u)),
+      }));
+      showToast(`Цомгийн ${index + 1}-р зургийн дэвсгэрийг арилгалаа.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Дэвсгэр арилгахад алдаа гарлаа.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleGalleryUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploadingPhoto(true);
+    setErrorMsg(null);
+    try {
+      const remainingSlots = Math.max(0, 4 - productDraft.galleryUrls.length);
+      if (remainingSlots === 0) {
+        setErrorMsg('Нэмэлт цомгийн хамгийн ихдээ 4 зураг оруулах боломжтой.');
+        return;
+      }
+      const selected = Array.from(files).slice(0, remainingSlots);
+      const encoded: string[] = [];
+      for (const file of selected) {
+        const dataUrl = await compressImageToDataUrl(file, { maxDim: 780, maxChars: 120000 });
+        encoded.push(dataUrl);
+      }
+      setProductDraft((d) => ({
+        ...d,
+        galleryUrls: [...d.galleryUrls, ...encoded].slice(0, 4),
+      }));
+      showToast(`${encoded.length} нэмэлт зураг цомогт нэмэгдлээ.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Зураг ачаалахад алдаа гарлаа.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleProductSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const isNew = editorMode === 'new';
+    if (productDraft.name.trim().length < 2) {
+      setErrorMsg('Хувцасны нэр дор хаяж 2 тэмдэгт байх ёстой.');
+      return;
+    }
+    const cleanDesc = productDraft.description.trim() || 'Улирлын Zyvesque загвар.';
+    if (cleanDesc.length < 5) {
+      setErrorMsg('Тайлбар текст дор хаяж 5 тэмдэгт байх ёстой.');
+      return;
+    }
+    const parsedPrice = Number(productDraft.price) || 0;
+    if (parsedPrice <= 0 || parsedPrice > 50000000) {
+      setErrorMsg('Үнэ нь 1₮ - 50,000,000₮ хооронд байх ёстой.');
+      return;
+    }
+
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      const cleanSku = isNew
+        ? generateInternalSku(productDraft.category)
+        : productDraft.sku.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '-') ||
+          generateInternalSku(productDraft.category);
+      const categoryVisuals = defaultVisualsForCategory(productDraft.category);
+      const parsedSizes = productDraft.sizesText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 10);
+      const finalSizes =
+        parsedSizes.length > 0
+          ? parsedSizes
+          : productDraft.category === 'Accessories'
+          ? ['OS']
+          : ['S', 'M', 'L', 'XL'];
+      const syncedSizeStock = syncSizeStockDraft(
+        finalSizes,
+        productDraft.sizeStock,
+        Math.max(0, Math.floor(Number(productDraft.stock) || 0))
+      );
+      const totalStock = computeTotalStockFromSizes(syncedSizeStock, finalSizes);
+
+      const product: Product = {
+        id: isNew ? cleanSku.toLowerCase() : productDraft.id ?? cleanSku.toLowerCase(),
+        name: productDraft.name.trim(),
+        sku: cleanSku,
+        category: productDraft.category,
+        price: Math.max(1, parsedPrice),
+        stock: totalStock,
+        sizeStock: syncedSizeStock,
+        featured: productDraft.featured,
+        displayOrder:
+          typeof productDraft.displayOrder === 'number'
+            ? productDraft.displayOrder
+            : isNew
+            ? products.length
+            : undefined,
+        fabricSpec: productDraft.fabricSpec.trim() || '450 GSM Хөвөн',
+        garmentType: isNew ? categoryVisuals.garmentType : productDraft.garmentType,
+        motifType: isNew ? categoryVisuals.motifType : productDraft.motifType,
+        dropTag: productDraft.dropTag.trim() || undefined,
+        sizes: finalSizes,
+        description: cleanDesc,
+        imageUrl: productDraft.imageUrl.trim() || undefined,
+        galleryUrls: productDraft.galleryUrls.filter((u) => u.trim().length > 0).slice(0, 4),
+        customSizeChart: productDraft.useCustomSizeChart
+          ? sanitizeCustomSizeChart(productDraft.customSizeChart)
+          : undefined,
+        active: productDraft.active,
+      };
+
+      await onUpsertProduct(product, isNew);
+      showToast(
+        isNew
+          ? `«${product.name}» загвар шинээр хадгалагдлаа.`
+          : `«${product.name}» загварын зураг болон текст шинэчлэгдлээ.`
+      );
+      setEditorMode('closed');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Бүтээгдэхүүн хадгалахад алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleQuickStockDelta = async (product: Product, delta: number) => {
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      const sizes = product.sizes.length > 0 ? product.sizes : ['OS'];
+      const currentMap = syncSizeStockDraft(sizes, product.sizeStock, product.stock);
+      const targetSize =
+        delta < 0
+          ? sizes.find((s) => (currentMap[s] ?? 0) > 0) ?? sizes[0]
+          : sizes[0];
+      const nextMap: Record<string, number> = {
+        ...currentMap,
+        [targetSize]: Math.max(0, (currentMap[targetSize] ?? 0) + delta),
+      };
+      const nextTotal = computeTotalStockFromSizes(nextMap, sizes);
+      await onUpsertProduct(
+        {
+          ...product,
+          sizes,
+          sizeStock: nextMap,
+          stock: nextTotal,
+        },
+        false
+      );
+      showToast(`«${product.name}» (${targetSize}) үлдэгдэл шинэчлэгдлээ.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Үлдэгдэл шинэчлэхэд алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleToggleFeatured = async (product: Product) => {
+    const nextVal = !product.featured;
+    if (nextVal) {
+      const currentPinnedCount = products.filter(
+        (p) => p.featured && p.id !== product.id
+      ).length;
+      if (currentPinnedCount >= 3) {
+        setErrorMsg(
+          'Онцлох хэсэгт дээд тал нь 3 загвар онцлох боломжтой. Эхлээд аль нэг онцлох загварыг болиулна уу.'
+        );
+        return;
+      }
+    }
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onUpsertProduct({ ...product, featured: nextVal }, false);
+      showToast(
+        nextVal
+          ? `«${product.name}» нүүр хуудасны Онцлох хэсэгт нэмэгдлээ.`
+          : `«${product.name}» Онцлох хэсгээс хасагдлаа.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Онцлох төлөв өөрчлөхөд алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleMoveProductOrder = async (productId: string, direction: -1 | 1) => {
+    const idx = products.findIndex((p) => p.id === productId);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= products.length) return;
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      const normalized = products.map((p, i) => ({
+        ...p,
+        displayOrder: typeof p.displayOrder === 'number' ? p.displayOrder : i,
+      }));
+      const a = normalized[idx];
+      const b = normalized[targetIdx];
+      const orderA = a.displayOrder;
+      const orderB = b.displayOrder === orderA ? targetIdx : b.displayOrder;
+      const nextAOrder = orderA === orderB ? targetIdx : orderB;
+      const nextBOrder = orderA === orderB ? idx : orderA;
+      await Promise.all([
+        onUpsertProduct({ ...a, displayOrder: nextAOrder }, false),
+        onUpsertProduct({ ...b, displayOrder: nextBOrder }, false),
+      ]);
+      showToast('Барааны дэлгүүрт харагдах дараалал шинэчлэгдлээ.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Дараалал өөрчлөхөд алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleDeleteProductConfirm = async (product: Product) => {
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onDeleteProduct(product.id);
+      setConfirmDeleteProductId(null);
+      if (productDraft.id === product.id) setEditorMode('closed');
+      showToast(`«${product.name}» загвар устгагдлаа.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Загвар устгахад алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const persistCategories = async (nextCategories: StoreCategory[], toastMessage: string) => {
+    const cleaned = nextCategories
+      .map((c) => ({ id: c.id.trim().slice(0, 40), label: c.label.trim().slice(0, 60) }))
+      .filter((c) => c.id.length > 0 && c.label.length > 0)
+      .slice(0, 20);
+
+    const syncedContent: SiteContent = { ...contentForm };
+    for (const c of cleaned) {
+      if (c.id === 'Outerwear') syncedContent.categoryOuterwearLabel = c.label;
+      if (c.id === 'Hoodies') syncedContent.categoryHoodiesLabel = c.label;
+      if (c.id === 'Tees') syncedContent.categoryTeesLabel = c.label;
+      if (c.id === 'Bottoms') syncedContent.categoryBottomsLabel = c.label;
+      if (c.id === 'Accessories') syncedContent.categoryAccessoriesLabel = c.label;
+    }
+
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      setCategoriesForm(cleaned);
+      setContentForm(syncedContent);
+      await onUpdateStoreConfig({
+        ...storeConfig,
+        categories: cleaned,
+        siteContent: syncedContent,
+      });
+      showToast(toastMessage);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Ангилал хадгалахад алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleAddCategory = async () => {
+    const label = newCategoryLabel.trim().slice(0, 60);
+    if (!label) {
+      setErrorMsg('Шинэ ангиллын нэрийг оруулна уу.');
+      return;
+    }
+    if (categoriesForm.length >= 20) {
+      setErrorMsg('Дээд тал нь 20 ангилал үүсгэх боломжтой.');
+      return;
+    }
+    if (categoriesForm.some((c) => c.label.toLowerCase() === label.toLowerCase())) {
+      setErrorMsg('Ижил нэртэй ангилал аль хэдийн байна.');
+      return;
+    }
+    const id = generateCategoryId(
+      label,
+      categoriesForm.map((c) => c.id)
+    );
+    setNewCategoryLabel('');
+    await persistCategories([...categoriesForm, { id, label }], `«${label}» ангилал нэмэгдлээ.`);
+  };
+
+  const handleRemoveCategory = async (catId: string) => {
+    const target = categoriesForm.find((c) => c.id === catId);
+    const next = categoriesForm.filter((c) => c.id !== catId);
+    await persistCategories(
+      next,
+      target ? `«${target.label}» ангилал устгагдлаа.` : 'Ангилал устгагдлаа.'
+    );
+  };
+
+  const handleMoveCategory = async (index: number, direction: -1 | 1) => {
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= categoriesForm.length) return;
+    const next = [...categoriesForm];
+    const [moved] = next.splice(index, 1);
+    next.splice(targetIndex, 0, moved);
+    await persistCategories(next, 'Ангиллын дараалал шинэчлэгдлээ.');
+  };
+
+  const handleSaveSiteContent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      const updatedCategories = activeCategories.map((c) => {
+        if (c.id === 'Outerwear') return { ...c, label: contentForm.categoryOuterwearLabel };
+        if (c.id === 'Hoodies') return { ...c, label: contentForm.categoryHoodiesLabel };
+        if (c.id === 'Tees') return { ...c, label: contentForm.categoryTeesLabel };
+        if (c.id === 'Bottoms') return { ...c, label: contentForm.categoryBottomsLabel };
+        if (c.id === 'Accessories') return { ...c, label: contentForm.categoryAccessoriesLabel };
+        return c;
+      });
+      await onUpdateStoreConfig({
+        ...storeConfig,
+        categories: updatedCategories,
+        sizeCharts: sizeChartsForm,
+        siteContent: contentForm,
+      });
+      showToast('Хуудасны бүх текст болон хэмжээний хүснэгт амжилттай хадгалагдлаа.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Хуудасны текст хадгалахад алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleSaveBankConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onUpdateStoreConfig({
+        ...bankForm,
+        currency: 'MNT',
+        categories: storeConfig.categories,
+        promoCodes: storeConfig.promoCodes,
+        sizeCharts: storeConfig.sizeCharts,
+        siteContent: storeConfig.siteContent,
+      });
+      showToast('Хүлээн авах банкны дансны тохиргоо хадгалагдлаа.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Банкны тохиргоо хадгалахад алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const persistPromoCodes = async (nextPromos: PromoCode[], toastMsg: string) => {
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onUpdateStoreConfig({
+        ...storeConfig,
+        promoCodes: nextPromos.slice(0, 20),
+      });
+      showToast(toastMsg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Промо код хадгалахад алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleAddPromoCode = async () => {
+    const cleanCode = newPromoCode
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 32);
+    if (cleanCode.length < 2) {
+      setErrorMsg('Промо код дор хаяж 2 латин үсэг эсвэл тоо байх ёстой.');
+      return;
+    }
+    const existingPromos = storeConfig.promoCodes ?? [];
+    if (existingPromos.some((p) => p.code.toUpperCase() === cleanCode)) {
+      setErrorMsg(`«${cleanCode}» код аль хэдийн бүртгэлтэй байна.`);
+      return;
+    }
+    const rawVal = Math.max(1, Math.round(Number(newPromoValue) || 0));
+    const value = newPromoType === 'percent' ? Math.min(100, rawVal) : Math.min(50000000, rawVal);
+    const minSub = Math.max(0, Math.round(Number(newPromoMinSubtotal) || 0));
+    const nextPromo: PromoCode = {
+      code: cleanCode,
+      type: newPromoType,
+      value,
+      ...(minSub > 0 ? { minSubtotal: minSub } : {}),
+      active: true,
+    };
+    setNewPromoCode('');
+    await persistPromoCodes([...existingPromos, nextPromo], `«${cleanCode}» промо код нэмэгдлээ.`);
+  };
+
+  const handleTogglePromoActive = async (code: string) => {
+    const existingPromos = storeConfig.promoCodes ?? [];
+    const nextPromos = existingPromos.map((p) =>
+      p.code === code ? { ...p, active: !p.active } : p
+    );
+    await persistPromoCodes(nextPromos, `«${code}» промо кодын төлөв шинэчлэгдлээ.`);
+  };
+
+  const handleDeletePromoCode = async (code: string) => {
+    const existingPromos = storeConfig.promoCodes ?? [];
+    const nextPromos = existingPromos.filter((p) => p.code !== code);
+    await persistPromoCodes(nextPromos, `«${code}» промо код устгагдлаа.`);
+  };
+
+  const handleAddAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newAdminUid.trim().length < 3 || !newAdminEmail.includes('@')) {
+      setErrorMsg('Хүчинтэй Firebase UID болон имэйл хаяг оруулна уу.');
+      return;
+    }
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onAddAdminUser(newAdminUid.trim(), newAdminEmail.trim(), newAdminRole);
+      setNewAdminUid('');
+      setNewAdminEmail('');
+      showToast('Firestore /admins хэсэгт админ эрх нэмэгдлээ.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Админ хэрэглэгч нэмэхэд алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const tabTitles: Record<AdminTab, string> = {
+    overview: 'Борлуулалтын тойм',
+    transfers: 'Банкны шилжүүлгийн бүртгэл',
+    inventory: 'Хувцас, Зураг ба Агуулах',
+    content: 'Хуудасны текст ба Хэмжээ',
+    bank: 'Банкны данс & Хямдралын код',
+    access: 'Эзэмшигчийн аюулгүй байдал ба Эрх',
+  };
+
+  const navItems: Array<{
+    id: AdminTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }> = [
+    { id: 'overview', label: 'Ерөнхий тойм', icon: BarChart3 },
+    {
+      id: 'transfers',
+      label: 'Банкны шилжүүлэг',
+      icon: Landmark,
+      badge: allTimePendingCount > 0 ? allTimePendingCount : undefined,
+    },
+    {
+      id: 'inventory',
+      label: 'Хувцас & Зураг',
+      icon: Package,
+      badge: lowStockProducts.length > 0 ? lowStockProducts.length : undefined,
+    },
+    { id: 'content', label: 'Хуудасны текст', icon: Type },
+    { id: 'bank', label: 'Банк & Хямдрал', icon: ShieldCheck },
+    { id: 'access', label: 'Эзэмшигчийн эрх', icon: KeyRound },
+  ];
+
+  const handleSelectTab = (tab: AdminTab) => {
+    if (tab === 'bank') {
+      setBankForm(storeConfig);
+    } else if (tab === 'content') {
+      setContentForm(mergeSiteContent(storeConfig.siteContent));
+      setSizeChartsForm(resolveStoreSizeCharts(storeConfig));
+    }
+    setActiveTab(tab);
+  };
+
+  return (
+    <div className={`flex min-h-screen flex-col lg:flex-row ${t.canvas}`}>
+      {/* Calm Sidebar Navigation */}
+      <aside className={`w-full shrink-0 border-b lg:w-64 lg:border-b-0 lg:border-r ${t.panel}`}>
+        <div className={`flex h-16 items-center justify-between border-b px-5 ${t.borderSoft}`}>
+          <ZyvesqueNavbarLogo className="h-9 w-auto shrink-0" />
+          <button
+            type="button"
+            onClick={onBackToStore}
+            className={`text-xs font-medium lg:hidden cursor-pointer ${t.textMuted}`}
+          >
+            Дэлгүүр
+          </button>
+        </div>
+
+        <nav aria-label="Админ хэсгүүд" className="flex gap-1.5 overflow-x-auto p-3 lg:flex-col">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectTab(item.id)}
+                className={`flex items-center justify-between gap-2.5 rounded-lg px-3.5 py-2.5 text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active ? t.navActive : t.navIdle
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </span>
+                {item.badge !== undefined && (
+                  <span
+                    className={`font-mono-data rounded-md px-1.5 py-0.5 text-[11px] ${
+                      calmLight
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-amber-400/15 text-amber-300'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className={`hidden border-t p-4 lg:mt-auto lg:block ${t.borderSoft}`}>
+          <p className={`text-[11px] font-medium ${t.accentText}`}>Баталгаажсан эзэмшигч</p>
+          <p className={`mt-0.5 truncate font-mono-data text-xs ${t.textMuted}`}>
+            {user?.email}
+          </p>
+          <button
+            type="button"
+            onClick={() => void onSignOut()}
+            className={`mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Гарах</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex flex-1 flex-col">
+        {/* Top Bar */}
+        <header className={`flex h-16 items-center justify-between gap-4 border-b px-6 ${t.panel}`}>
+          <div className="flex items-center gap-2 text-sm">
+            <span className={t.textMuted}>Zyvesque Админ</span>
+            <span className={t.textFaint} aria-hidden="true">
+              /
+            </span>
+            <h1 className={`font-semibold ${t.textPrimary}`}>{tabTitles[activeTab]}</h1>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={toggleAdminTheme}
+              title={calmLight ? 'Зөөлөн харанхуй горим' : 'Нүдэнд зөөлөн гэгээлэг горим'}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${t.btnSecondary}`}
+            >
+              {calmLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+              <span className="hidden md:inline">
+                {calmLight ? 'Бараан горим' : 'Гэгээлэг горим'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadCsv(adminOrders)}
+              className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${t.btnSecondary}`}
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                setBusyAction(true);
+                try {
+                  await onSeedCatalog();
+                  showToast('Zyvesque үндсэн каталог болон текст тохиргоог синк хийлээ.');
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : 'Синк хийхэд алдаа гарлаа.');
+                } finally {
+                  setBusyAction(false);
+                }
+              }}
+              disabled={busyAction}
+              className={`hidden md:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${t.btnSecondary}`}
+            >
+              <Database className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Анхны өгөгдөл</span>
+            </button>
+            <button
+              type="button"
+              onClick={onBackToStore}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${t.btnPrimary}`}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Дэлгүүр үзэх</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-[1280px] flex-1 p-6 lg:p-8">
+          {feedbackMsg && (
+            <div role="status" className={`mb-6 rounded-lg border px-4 py-3 text-xs ${t.toastOk}`}>
+              {feedbackMsg}
+            </div>
+          )}
+          {errorMsg && (
+            <div role="alert" className={`mb-6 rounded-lg border px-4 py-3 text-xs ${t.toastErr}`}>
+              {errorMsg}
+            </div>
+          )}
+
+          {/* OVERVIEW TAB */}
+          {activeTab === 'overview' && (
+            <div className="space-y-6">
+              {/* Date Range Selector + Low-Stock Alert Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className={`flex flex-wrap gap-1 rounded-lg border p-1 ${t.panel}`}>
+                  {(
+                    [
+                      ['today', 'Өнөөдөр'],
+                      ['7d', '7 хоног'],
+                      ['30d', '30 хоног'],
+                      ['month', 'Энэ сар'],
+                      ['all', 'Бүх цаг'],
+                    ] as const
+                  ).map(([presetId, presetLabel]) => (
+                    <button
+                      key={presetId}
+                      type="button"
+                      onClick={() => setDateRange(presetId)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                        dateRange === presetId ? t.navActive : t.textMuted
+                      }`}
+                    >
+                      {presetLabel}
+                    </button>
+                  ))}
+                </div>
+
+                {lowStockProducts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInventoryStockFilter('low');
+                      handleSelectTab('inventory');
+                    }}
+                    className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                      calmLight
+                        ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        : 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                    }`}
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {lowStockProducts.length} загвар бага үлдэгдэлтэй ({outOfStockCount} дууссан)
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <div className={`rounded-xl border p-5 ${t.card}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={`text-xs font-medium ${t.textMuted}`}>Нийт захиалгын дүн</p>
+                    {dateRange !== 'all' && periodComparison.deltas.grossRevenuePct !== null && (
+                      <span
+                        className={`inline-flex items-center gap-0.5 font-mono-data text-[11px] font-semibold ${
+                          periodComparison.deltas.grossRevenuePct >= 0
+                            ? 'text-emerald-400'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {periodComparison.deltas.grossRevenuePct >= 0 ? (
+                          <TrendingUp className="h-3 w-3" aria-hidden="true" />
+                        ) : (
+                          <TrendingDown className="h-3 w-3" aria-hidden="true" />
+                        )}
+                        {periodComparison.deltas.grossRevenuePct >= 0 ? '+' : ''}
+                        {periodComparison.deltas.grossRevenuePct}%
+                      </span>
+                    )}
+                  </div>
+                  <p className={`font-mono-data mt-2 text-2xl font-semibold ${t.textPrimary}`}>
+                    {formatCurrency(metrics.grossRevenue)}
+                  </p>
+                  <p className={`mt-1 text-xs ${t.textFaint}`}>
+                    Нийт {metrics.totalOrders} захиалга
+                  </p>
+                </div>
+
+                <div className={`rounded-xl border p-5 ${t.card}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={`text-xs font-medium ${t.textMuted}`}>Баталгаажсан орлого</p>
+                    {dateRange !== 'all' && periodComparison.deltas.verifiedRevenuePct !== null && (
+                      <span
+                        className={`inline-flex items-center gap-0.5 font-mono-data text-[11px] font-semibold ${
+                          periodComparison.deltas.verifiedRevenuePct >= 0
+                            ? 'text-emerald-400'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {periodComparison.deltas.verifiedRevenuePct >= 0 ? '+' : ''}
+                        {periodComparison.deltas.verifiedRevenuePct}%
+                      </span>
+                    )}
+                  </div>
+                  <p
+                    className={`font-mono-data mt-2 text-2xl font-semibold ${
+                      calmLight ? 'text-emerald-700' : 'text-emerald-300'
+                    }`}
+                  >
+                    {formatCurrency(metrics.verifiedRevenue)}
+                  </p>
+                  <p className={`mt-1 text-xs ${t.textFaint}`}>
+                    {metrics.verifiedCount + metrics.shippedCount} шилжүүлэг баталгаажсан
+                  </p>
+                </div>
+
+                <div className={`rounded-xl border p-5 ${t.card}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={`text-xs font-medium ${t.textMuted}`}>Шалгагдаж буй дүн</p>
+                    {dateRange !== 'all' && periodComparison.deltas.pendingRevenuePct !== null && (
+                      <span
+                        className={`font-mono-data text-[11px] font-semibold ${
+                          periodComparison.deltas.pendingRevenuePct >= 0
+                            ? 'text-amber-400'
+                            : 'text-emerald-400'
+                        }`}
+                      >
+                        {periodComparison.deltas.pendingRevenuePct >= 0 ? '+' : ''}
+                        {periodComparison.deltas.pendingRevenuePct}%
+                      </span>
+                    )}
+                  </div>
+                  <p
+                    className={`font-mono-data mt-2 text-2xl font-semibold ${
+                      calmLight ? 'text-amber-700' : 'text-amber-300'
+                    }`}
+                  >
+                    {formatCurrency(metrics.pendingRevenue)}
+                  </p>
+                  <p className={`mt-1 text-xs ${t.textFaint}`}>
+                    {metrics.pendingCount} шилжүүлэг хүлээгдэж байна
+                  </p>
+                </div>
+
+                <div className={`rounded-xl border p-5 ${t.card}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={`text-xs font-medium ${t.textMuted}`}>Дундаж захиалга</p>
+                    {dateRange !== 'all' && periodComparison.deltas.averageOrderValuePct !== null && (
+                      <span
+                        className={`font-mono-data text-[11px] font-semibold ${
+                          periodComparison.deltas.averageOrderValuePct >= 0
+                            ? 'text-emerald-400'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {periodComparison.deltas.averageOrderValuePct >= 0 ? '+' : ''}
+                        {periodComparison.deltas.averageOrderValuePct}%
+                      </span>
+                    )}
+                  </div>
+                  <p className={`font-mono-data mt-2 text-2xl font-semibold ${t.accentText}`}>
+                    {formatCurrency(metrics.averageOrderValue)}
+                  </p>
+                  <p className={`mt-1 text-xs ${t.textFaint}`}>Идэвхтэй захиалгын дундаж</p>
+                </div>
+              </div>
+
+              {/* Revenue Trend Chart */}
+              <div className={`rounded-xl border p-6 ${t.card}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className={`text-sm font-semibold ${t.textPrimary}`}>Орлогын чиг хандлага</h2>
+                    <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                      Нийт идэвхтэй захиалга болон баталгаажсан орлогын харьцуулалт
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-4 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-sm bg-[#6F68D8]/45" />
+                      <span className={t.textMuted}>Нийт захиалга</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
+                      <span className={t.textMuted}>Баталгаажсан</span>
+                    </span>
+                  </div>
+                </div>
+
+                {(() => {
+                  const maxRev = Math.max(1, ...trendSeries.map((pt) => pt.revenue));
+                  return (
+                    <div className="mt-5 grid grid-cols-6 gap-2 sm:grid-cols-10 items-end h-36">
+                      {trendSeries.map((pt, idx) => {
+                        const totalH = pt.revenue > 0 ? Math.max(8, Math.round((pt.revenue / maxRev) * 100)) : 2;
+                        const verifiedH =
+                          pt.verifiedRevenue > 0
+                            ? Math.max(6, Math.round((pt.verifiedRevenue / maxRev) * 100))
+                            : 0;
+                        return (
+                          <div
+                            key={`${pt.label}-${idx}`}
+                            title={`${pt.label}: Нийт ${formatCurrency(pt.revenue)} · Баталгаажсан ${formatCurrency(
+                              pt.verifiedRevenue
+                            )} (${pt.ordersCount} захиалга)`}
+                            className="flex h-full flex-col items-center justify-end gap-1.5"
+                          >
+                            <div className="relative flex h-24 w-full max-w-[34px] items-end justify-center overflow-hidden rounded-t bg-[#6F68D8]/10">
+                              <div
+                                className="w-full rounded-t bg-[#6F68D8]/45 transition-all"
+                                style={{ height: `${totalH}%` }}
+                              />
+                              {verifiedH > 0 && (
+                                <div
+                                  className="absolute bottom-0 left-0 right-0 rounded-t bg-emerald-500/85 transition-all"
+                                  style={{ height: `${verifiedH}%` }}
+                                />
+                              )}
+                            </div>
+                            <span className={`font-mono-data text-[10px] ${t.textFaint}`}>
+                              {pt.label}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                <div className="space-y-6 lg:col-span-5">
+                  <div className={`rounded-xl border p-6 ${t.card}`}>
+                    <h2 className={`text-sm font-semibold ${t.textPrimary}`}>Ангиллаарх орлого</h2>
+                    <div className="mt-4 space-y-4">
+                      {metrics.categoryBreakdown.map((cat) => {
+                        const maxRev = Math.max(
+                          1,
+                          ...metrics.categoryBreakdown.map((c) => c.revenue)
+                        );
+                        const pct = Math.round((cat.revenue / maxRev) * 100);
+                        return (
+                          <div key={cat.category}>
+                            <div className="flex items-center justify-between text-xs">
+                              <span className={t.textPrimary}>
+                                {getCategoryLabel(cat.category, contentForm, activeCategories)}
+                              </span>
+                              <span className={`font-mono-data ${t.textMuted}`}>
+                                {formatCurrency(cat.revenue)} · {cat.units}ш
+                              </span>
+                            </div>
+                            <div
+                              className={`mt-2 h-2 w-full overflow-hidden rounded-full ${
+                                calmLight ? 'bg-[#EAECEF]' : 'bg-[#12141D]'
+                              }`}
+                            >
+                              <div
+                                className="h-full rounded-full bg-[#6F68D8]"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className={`rounded-xl border p-6 ${t.card}`}>
+                    <h2 className={`text-sm font-semibold ${t.textPrimary}`}>
+                      Хамгийн эрэлттэй загварууд
+                    </h2>
+                    {topProducts.length === 0 ? (
+                      <p className={`mt-3 text-xs ${t.textMuted}`}>
+                        Сонгосон хугацаанд борлуулалт бүртгэгдээгүй байна.
+                      </p>
+                    ) : (
+                      <ul className={`mt-3 divide-y text-xs ${t.divide}`}>
+                        {topProducts.map((item) => (
+                          <li key={item.sku} className="flex items-center justify-between py-3">
+                            <div>
+                              <p className={`font-medium ${t.textPrimary}`}>{item.name}</p>
+                              <p className={`font-mono-data text-[11px] ${t.textMuted}`}>
+                                {item.units} ширхэг борлуулагдсан
+                              </p>
+                            </div>
+                            <span className={`font-mono-data font-semibold ${t.accentText}`}>
+                              {formatCurrency(item.revenue)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+
+                <div className={`rounded-xl border p-6 lg:col-span-7 ${t.card}`}>
+                  <div className="flex items-center justify-between">
+                    <h2 className={`text-sm font-semibold ${t.textPrimary}`}>
+                      Сүүлийн банкны шилжүүлгүүд
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('transfers')}
+                      className={`text-xs font-medium hover:underline cursor-pointer ${t.accentText}`}
+                    >
+                      Бүгдийг харах
+                    </button>
+                  </div>
+
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full text-left text-[13px]">
+                      <thead>
+                        <tr className={`border-b ${t.borderSoft} ${t.textMuted}`}>
+                          <th className="py-2.5 pr-3 font-medium">Захиалга</th>
+                          <th className="py-2.5 pr-3 font-medium">Хэрэглэгч</th>
+                          <th className="py-2.5 pr-3 font-medium">Гүйлгээний утга</th>
+                          <th className="py-2.5 pr-3 font-medium">Төлөв</th>
+                          <th className="py-2.5 text-right font-medium">Дүн</th>
+                        </tr>
+                      </thead>
+                      <tbody className={`divide-y ${t.divide}`}>
+                        {periodComparison.currentOrders.slice(0, 8).map((order) => (
+                          <tr
+                            key={order.id}
+                            onClick={() => {
+                              setSelectedOrderId(order.id);
+                              handleSelectTab('transfers');
+                            }}
+                            className={`cursor-pointer transition-colors ${t.rowHover}`}
+                          >
+                            <td className={`font-mono-data py-3 pr-3 ${t.accentText}`}>
+                              {order.orderNumber}
+                            </td>
+                            <td className={`py-3 pr-3 ${t.textPrimary}`}>{order.customerName}</td>
+                            <td className={`font-mono-data py-3 pr-3 ${t.textMuted}`}>
+                              {order.bankTransferRef}
+                            </td>
+                            <td className={`py-3 pr-3 font-medium ${t.status[order.status]}`}>
+                              {getOrderStatusLabel(order.status, contentForm)}
+                            </td>
+                            <td className={`font-mono-data py-3 text-right ${t.textPrimary}`}>
+                              {formatCurrency(order.total)}
+                            </td>
+                          </tr>
+                        ))}
+                        {periodComparison.currentOrders.length === 0 && (
+                          <tr>
+                            <td colSpan={5} className={`py-10 text-center text-xs ${t.textMuted}`}>
+                              Сонгосон хугацаанд захиалга бүртгэгдээгүй байна.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* BANK TRANSFERS LEDGER TAB */}
+          {activeTab === 'transfers' && (
+            <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+              <div className="space-y-4 xl:col-span-7">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className={`flex flex-wrap gap-1 rounded-lg border p-1 ${t.panel}`}>
+                    {(
+                      [
+                        ['all', 'Бүгд'],
+                        ['pending_verification', getOrderStatusLabel('pending_verification', contentForm)],
+                        ['verified', getOrderStatusLabel('verified', contentForm)],
+                        ['shipped', getOrderStatusLabel('shipped', contentForm)],
+                        ['cancelled', getOrderStatusLabel('cancelled', contentForm)],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setStatusFilter(val)}
+                        className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                          statusFilter === val ? t.navActive : t.textMuted
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search
+                        className={`pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 ${t.textFaint}`}
+                        aria-hidden="true"
+                      />
+                      <label htmlFor="admin-order-search" className="sr-only">
+                        Захиалга хайх
+                      </label>
+                      <input
+                        id="admin-order-search"
+                        type="search"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Захиалга #, код, нэр..."
+                        className={`w-full rounded-lg border py-2 pl-9 pr-3 text-xs sm:w-52 ${t.input}`}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadCsv(filteredOrders)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>CSV</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className={`overflow-x-auto rounded-xl border ${t.card}`}>
+                  <table className="w-full text-left text-[13px]">
+                    <thead>
+                      <tr className={`border-b ${t.borderSoft} ${t.tableHead}`}>
+                        <th className="px-4 py-3 font-medium">Захиалга</th>
+                        <th className="px-4 py-3 font-medium">Хэрэглэгч / Утас</th>
+                        <th className="px-4 py-3 font-medium">Гүйлгээний утга</th>
+                        <th className="px-4 py-3 font-medium">Төлөв</th>
+                        <th className="px-4 py-3 text-right font-medium">Нийт</th>
+                      </tr>
+                    </thead>
+                    <tbody className={`divide-y ${t.divide}`}>
+                      {filteredOrders.map((order) => {
+                        const isSelected = selectedOrder?.id === order.id;
+                        return (
+                          <tr
+                            key={order.id}
+                            onClick={() => {
+                              setSelectedOrderId(order.id);
+                              setConfirmDeleteOrderId(null);
+                            }}
+                            className={`cursor-pointer transition-colors ${
+                              isSelected ? t.rowActive : t.rowHover
+                            }`}
+                          >
+                            <td className="px-4 py-3.5">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedOrderId(order.id)}
+                                className={`font-mono-data font-semibold hover:underline cursor-pointer ${t.accentText}`}
+                              >
+                                {order.orderNumber}
+                              </button>
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <p className={t.textPrimary}>{order.customerName}</p>
+                              <p className={`font-mono-data text-xs ${t.textMuted}`}>
+                                {order.customerPhone}
+                              </p>
+                            </td>
+                            <td className={`font-mono-data px-4 py-3.5 ${t.textMuted}`}>
+                              {order.bankTransferRef}
+                            </td>
+                            <td className={`px-4 py-3.5 font-medium ${t.status[order.status]}`}>
+                              {getOrderStatusLabel(order.status, contentForm)}
+                            </td>
+                            <td className={`font-mono-data px-4 py-3.5 text-right ${t.textPrimary}`}>
+                              {formatCurrency(order.total)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {filteredOrders.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className={`px-4 py-10 text-center text-xs ${t.textMuted}`}>
+                            Хайлтад тохирох захиалга олдсонгүй.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Order Inspector */}
+              <div className={`rounded-xl border p-6 xl:col-span-5 ${t.card}`}>
+                {selectedOrder ? (
+                  <div className="space-y-5">
+                    <div className={`flex items-start justify-between border-b pb-4 ${t.borderSoft}`}>
+                      <div>
+                        <p className={`font-mono-data text-xs ${t.accentText}`}>
+                          {selectedOrder.orderNumber}
+                        </p>
+                        <h3 className={`mt-1 text-base font-semibold ${t.textPrimary}`}>
+                          {selectedOrder.customerName}
+                        </h3>
+                        <p className={`text-xs ${t.textMuted}`}>
+                          {selectedOrder.customerEmail} · {selectedOrder.customerPhone}
+                        </p>
+                        <p className={`mt-1 font-mono-data text-[11px] ${t.textFaint}`}>
+                          Бүртгэгдсэн: {new Date(selectedOrder.createdAtMs).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="flex flex-col items-end gap-1">
+                        <span className={`text-xs font-semibold ${t.status[selectedOrder.status]}`}>
+                          {getOrderStatusLabel(selectedOrder.status, contentForm)}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            selectedOrder.stockDeducted
+                              ? calmLight
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-emerald-500/15 text-emerald-300'
+                              : calmLight
+                              ? 'bg-slate-100 text-slate-600'
+                              : 'bg-white/5 text-[#9BA2B8]'
+                          }`}
+                        >
+                          {selectedOrder.stockDeducted
+                            ? 'Нөөц хасагдсан'
+                            : 'Нөөц хасагдаагүй'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <dl className="space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <dt className={t.textMuted}>Гүйлгээний утга (Нэр, Утас)</dt>
+                        <dd className="flex items-center gap-1.5">
+                          <span className={`font-mono-data font-semibold ${t.accentText}`}>
+                            {selectedOrder.bankTransferRef}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy('ref', selectedOrder.bankTransferRef)}
+                            aria-label="Гүйлгээний утга хуулах"
+                            className={`rounded p-1 cursor-pointer ${t.btnSecondary}`}
+                          >
+                            {copiedKey === 'ref' ? (
+                              <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                            ) : (
+                              <Copy className="h-3 w-3" aria-hidden="true" />
+                            )}
+                          </button>
+                        </dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className={t.textMuted}>Илгээсэн банк</dt>
+                        <dd className={t.textPrimary}>{selectedOrder.senderBankName}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className={t.textMuted}>Илгээгчийн данс</dt>
+                        <dd className={t.textPrimary}>{selectedOrder.senderAccountName}</dd>
+                      </div>
+                      <div className="flex justify-between gap-4">
+                        <dt className={`shrink-0 ${t.textMuted}`}>Хүргэх хаяг</dt>
+                        <dd className={`text-right ${t.textPrimary}`}>
+                          {selectedOrder.shippingAddress}, {selectedOrder.city}
+                          {selectedOrder.postalCode && selectedOrder.postalCode !== '00000'
+                            ? ` ${selectedOrder.postalCode}`
+                            : ''}
+                        </dd>
+                      </div>
+                      {selectedOrder.transferNote && (
+                        <div className="flex justify-between gap-4">
+                          <dt className={`shrink-0 ${t.textMuted}`}>Хэрэглэгчийн тэмдэглэл</dt>
+                          <dd className={`text-right ${t.accentText}`}>
+                            {selectedOrder.transferNote}
+                          </dd>
+                        </div>
+                      )}
+                      {selectedOrder.verifiedBy && (
+                        <div className="flex justify-between gap-4">
+                          <dt className={`shrink-0 ${t.textMuted}`}>Баталгаажуулсан</dt>
+                          <dd
+                            className={`font-mono-data text-right ${
+                              calmLight ? 'text-emerald-700' : 'text-emerald-300'
+                            }`}
+                          >
+                            {selectedOrder.verifiedBy}
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
+
+                    <div className={`border-t pt-4 ${t.borderSoft}`}>
+                      <p className={`text-xs font-medium ${t.textMuted}`}>Захиалсан бараа</p>
+                      <ul className="mt-2 space-y-1.5 text-xs">
+                        {selectedOrder.items.map((item, idx) => (
+                          <li key={`${item.sku}-${idx}`} className="flex justify-between">
+                            <span className={t.textPrimary}>
+                              {item.quantity}x {item.name} ({item.size})
+                            </span>
+                            <span className={`font-mono-data ${t.textMuted}`}>
+                              {formatCurrency(item.unitPrice * item.quantity)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className={`mt-3 space-y-1.5 border-t pt-2.5 text-xs ${t.borderSoft}`}>
+                        <div className="flex justify-between">
+                          <span className={t.textMuted}>Барааны дүн</span>
+                          <span className="font-mono-data">{formatCurrency(selectedOrder.subtotal)}</span>
+                        </div>
+                        {selectedOrder.promoCode &&
+                          typeof selectedOrder.discountAmount === 'number' &&
+                          selectedOrder.discountAmount > 0 && (
+                            <div className="flex justify-between text-emerald-400">
+                              <span>Промо код ({selectedOrder.promoCode})</span>
+                              <span className="font-mono-data">
+                                -{formatCurrency(selectedOrder.discountAmount)}
+                              </span>
+                            </div>
+                          )}
+                        <div className="flex justify-between">
+                          <span className={t.textMuted}>Хүргэлт</span>
+                          <span className="font-mono-data">
+                            {selectedOrder.shippingFee === 0
+                              ? 'Үнэгүй'
+                              : formatCurrency(selectedOrder.shippingFee)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between pt-1 text-sm font-semibold">
+                          <span>Нийт шилжүүлэг</span>
+                          <span className={`font-mono-data ${t.accentText}`}>
+                            {formatCurrency(selectedOrder.total)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="admin-note" className={`block text-xs ${t.textMuted}`}>
+                        Санхүү / Хүргэлтийн тэмдэглэл
+                      </label>
+                      <input
+                        id="admin-note"
+                        type="text"
+                        value={adminNoteInput}
+                        onChange={(e) => setAdminNoteInput(e.target.value)}
+                        placeholder={
+                          selectedOrder.adminNotes ?? 'ж.нь: Банкны хуулгаар шалгаж баталгаажуулав'
+                        }
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busyAction || selectedOrder.status === 'verified'}
+                        onClick={() => void handleStatusChange(selectedOrder, 'verified')}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40 cursor-pointer"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Баталгаажуулах</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction || selectedOrder.status === 'shipped'}
+                        onClick={() => void handleStatusChange(selectedOrder, 'shipped')}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-40 cursor-pointer ${t.btnPrimary}`}
+                      >
+                        <Truck className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Илгээх</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction || selectedOrder.status === 'cancelled'}
+                        onClick={() => void handleStatusChange(selectedOrder, 'cancelled')}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-2 text-xs font-medium text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 cursor-pointer"
+                      >
+                        <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Цуцлах</span>
+                      </button>
+                    </div>
+
+                    <div className={`border-t pt-3 ${t.borderSoft}`}>
+                      {confirmDeleteOrderId === selectedOrder.id ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-rose-400">
+                            {selectedOrder.orderNumber} захиалгыг устгах уу?
+                          </span>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteOrderId(null)}
+                              className={`rounded-md px-2.5 py-1 text-xs cursor-pointer ${t.btnSecondary}`}
+                            >
+                              Болих
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => void handleDeleteOrderConfirm(selectedOrder)}
+                              className="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
+                            >
+                              Устгах
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteOrderId(selectedOrder.id)}
+                          className={`inline-flex items-center gap-1.5 text-xs hover:text-rose-400 cursor-pointer ${t.textMuted}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Захиалга устгах</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className={`py-10 text-center text-xs ${t.textMuted}`}>
+                    Банкны шилжүүлгийн баримт шалгах захиалгаа зүүн жагсаалтаас сонгоно уу.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* INVENTORY + PHOTO + ALL-FIELD TEXT EDITOR TAB */}
+          {activeTab === 'inventory' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className={`text-base font-semibold ${t.textPrimary}`}>
+                    Хувцасны зураг, текст болон үлдэгдэл
+                  </h2>
+                  <p className={`mt-1 text-xs ${t.textMuted}`}>
+                    Бүх хувцасны нэр, тайлбар, материал, хэмжээ, үндсэн зураг болон нэмэлт цомог
+                    зургийг шууд нэмж засна уу.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCategoryManager((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                  >
+                    <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {showCategoryManager
+                        ? 'Ангилал хаах'
+                        : `Ангилал удирдах (${activeCategories.length})`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editorMode === 'new') {
+                        setEditorMode('closed');
+                      } else {
+                        setProductDraft(
+                          emptyProductDraft(activeCategories[0]?.id ?? 'Hoodies')
+                        );
+                        setPrevPrimaryImageUrl(null);
+                        setPrimaryUrlInput('');
+                        setGalleryUrlInput('');
+                        setEditorMode('new');
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{editorMode === 'new' ? 'Маягт хаах' : 'Шинэ загвар нэмэх'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Low-stock Warning Banner */}
+              {lowStockProducts.length > 0 && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                    calmLight
+                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                      : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      Анхаар: <strong>{lowStockProducts.length}</strong> загварын зарим размер эсвэл нийт үлдэгдэл{' '}
+                      <strong>3 ба түүнээс цөөн</strong> ({outOfStockCount} дууссан) байна.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInventoryStockFilter((prev) => (prev === 'low' ? 'all' : 'low'))
+                    }
+                    className="font-semibold underline cursor-pointer"
+                  >
+                    {inventoryStockFilter === 'low' ? 'Бүх барааг харах' : 'Зөвхөн бага үлдэгдэл шүүх'}
+                  </button>
+                </div>
+              )}
+
+              {/* Inventory Search & Filter Bar */}
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-1 flex-wrap items-center gap-2">
+                  <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+                    <Search
+                      className={`pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 ${t.textFaint}`}
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={inventorySearch}
+                      onChange={(e) => setInventorySearch(e.target.value)}
+                      placeholder="Нэр, SKU эсвэл материалаар хайх..."
+                      className={`w-full rounded-lg border py-2 pl-9 pr-3 text-xs ${t.input}`}
+                    />
+                  </div>
+                  <select
+                    aria-label="Ангиллаар шүүх"
+                    value={inventoryCategoryFilter}
+                    onChange={(e) =>
+                      setInventoryCategoryFilter(e.target.value as 'All' | ProductCategory)
+                    }
+                    className={`rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                  >
+                    <option value="All">Бүх ангилал</option>
+                    {activeCategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className={`flex flex-wrap gap-1 rounded-lg border p-1 ${t.panel}`}>
+                  {(
+                    [
+                      ['all', `Бүгд (${products.length})`],
+                      ['low', `Бага үлдэгдэл (${lowStockProducts.length})`],
+                      ['out', `Дууссан (${outOfStockCount})`],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setInventoryStockFilter(val)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                        inventoryStockFilter === val ? t.navActive : t.textMuted
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {showCategoryManager && (
+                <div className={`space-y-4 rounded-xl border p-5 ${t.card}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                        Цуглуулгын ангилал нэмэх ба хасах
+                      </h3>
+                      <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                        Дэлгүүрийн шүүлтүүрийн мөрөнд харагдах ангиллуудыг нэмэх, нэр солих, дараалал
+                        өөрчлөх болон устгах боломжтой.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() =>
+                          void persistCategories(
+                            DEFAULT_STORE_CATEGORIES,
+                            'Анхны 5 ангилал сэргээгдлээ.'
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                        <span>Анхны 5 сэргээх</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() =>
+                          void persistCategories(categoriesForm, 'Ангиллын өөрчлөлт хадгалагдлаа.')
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                      >
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Ангилал хадгалах</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={newCategoryLabel}
+                      onChange={(e) => setNewCategoryLabel(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleAddCategory();
+                        }
+                      }}
+                      placeholder="Шинэ ангиллын нэр (жишээ: Малгай, Цүнх)..."
+                      className={`min-w-[220px] flex-1 rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void handleAddCategory()}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Нэмэх</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {categoriesForm.map((cat, idx) => {
+                      const itemCount = products.filter((p) => p.category === cat.id).length;
+                      return (
+                        <div
+                          key={cat.id}
+                          className={`flex items-center gap-2 rounded-lg border p-2.5 ${t.subCard}`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <input
+                              type="text"
+                              maxLength={60}
+                              aria-label={`${cat.label} ангиллын нэр`}
+                              value={cat.label}
+                              onChange={(e) =>
+                                setCategoriesForm((prev) =>
+                                  prev.map((row) =>
+                                    row.id === cat.id ? { ...row, label: e.target.value } : row
+                                  )
+                                )
+                              }
+                              className={`w-full rounded border px-2.5 py-1 text-xs font-medium ${t.input}`}
+                            />
+                            <p className={`mt-1 text-[10px] ${t.textFaint}`}>
+                              {itemCount} загвар энэ ангилалд байна
+                            </p>
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <button
+                              type="button"
+                              disabled={busyAction || idx === 0}
+                              onClick={() => void handleMoveCategory(idx, -1)}
+                              aria-label={`${cat.label} дээш зөөх`}
+                              className={`rounded p-1 disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
+                            >
+                              <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction || idx === categoriesForm.length - 1}
+                              onClick={() => void handleMoveCategory(idx, 1)}
+                              aria-label={`${cat.label} доош зөөх`}
+                              className={`rounded p-1 disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
+                            >
+                              <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => void handleRemoveCategory(cat.id)}
+                            aria-label={`${cat.label} ангилал устгах`}
+                            className="rounded-md border border-rose-500/30 p-1.5 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {categoriesForm.length === 0 && (
+                      <p className={`py-4 text-xs sm:col-span-2 lg:col-span-3 ${t.textMuted}`}>
+                        Одоогоор нэмэлт ангилал алга — дэлгүүрт зөвхөн «Бүгд» товч харагдана.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {editorMode !== 'closed' && (
+                <form
+                  onSubmit={(e) => void handleProductSubmit(e)}
+                  className={`space-y-6 rounded-xl border p-6 ${t.card}`}
+                >
+                  <div className={`flex items-center justify-between border-b pb-4 ${t.borderSoft}`}>
+                    <div>
+                      <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                        {editorMode === 'new'
+                          ? 'Шинэ хувцас нэмэх'
+                          : `Засварлаж байна: ${productDraft.sku}`}
+                      </h3>
+                      <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                        Зураг болон хувцасны бүх текстийг тохируулсны дараа хадгална уу.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditorMode('closed')}
+                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs cursor-pointer ${t.btnSecondary}`}
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Хаах</span>
+                    </button>
+                  </div>
+
+                  {/* Photo Manager Section */}
+                  <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                    <div className={`rounded-xl border p-4 lg:col-span-5 ${t.subCard}`}>
+                      <p className={`text-xs font-semibold ${t.textPrimary}`}>
+                        Үндсэн зураг (Дэлгүүрийн карт)
+                      </p>
+                      <p className={`mt-0.5 text-[11px] leading-relaxed ${t.textFaint}`}>
+                        Арын дэвсгэргүй PNG/WebP зураг оруулбал картын нил ягаан фон хэвээр хадгалагдана.
+                        Цагаан/энгийн фонтой зураг бол «Дэвсгэр арилгах» товчийг дарна уу.
+                      </p>
+
+                      <div className="mt-3 flex items-start gap-4">
+                        <div className="flex h-28 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[rgba(132,124,250,0.28)] bg-[radial-gradient(circle_at_50%_38%,rgba(74,58,240,0.28),#060616_74%)] p-1.5">
+                          {productDraft.imageUrl ? (
+                            <img
+                              src={productDraft.imageUrl}
+                              alt={productDraft.name || 'Урьдчилан харах'}
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)]"
+                            />
+                          ) : (
+                            <MotifRenderer motifType={productDraft.motifType} className="h-14 w-14" />
+                          )}
+                        </div>
+
+                        <div className="flex-1 space-y-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                            >
+                              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{uploadingPhoto ? 'Ачаалж байна...' : 'Зураг сонгох'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                disabled={uploadingPhoto}
+                                onChange={(e) => {
+                                  void handlePrimaryPhotoUpload(e.target.files?.[0]);
+                                  e.currentTarget.value = '';
+                                }}
+                                className="sr-only"
+                              />
+                            </label>
+
+                            {productDraft.imageUrl && (
+                              <button
+                                type="button"
+                                disabled={uploadingPhoto}
+                                onClick={() => void handleRemovePrimaryBg()}
+                                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium disabled:opacity-50 cursor-pointer ${t.btnSecondary}`}
+                              >
+                                <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Дэвсгэр арилгах</span>
+                              </button>
+                            )}
+
+                            {prevPrimaryImageUrl && (
+                              <button
+                                type="button"
+                                disabled={uploadingPhoto}
+                                onClick={() => {
+                                  setProductDraft((d) => ({ ...d, imageUrl: prevPrimaryImageUrl }));
+                                  setPrevPrimaryImageUrl(null);
+                                  showToast('Өмнөх зургийг буцаалаа.');
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                              >
+                                <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Буцаах</span>
+                              </button>
+                            )}
+
+                            {productDraft.imageUrl && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setProductDraft((d) => ({ ...d, imageUrl: '' }));
+                                  setPrevPrimaryImageUrl(null);
+                                }}
+                                className="inline-flex items-center gap-1 text-xs text-rose-400 hover:underline cursor-pointer"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                <span>Устгах</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex gap-1.5">
+                            <input
+                              type="url"
+                              value={primaryUrlInput}
+                              onChange={(e) => setPrimaryUrlInput(e.target.value)}
+                              placeholder="https://... эсвэл зургийн холбоос"
+                              className={`w-full rounded-lg border px-2.5 py-1.5 text-xs ${t.input}`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!primaryUrlInput.trim()) return;
+                                setPrevPrimaryImageUrl(null);
+                                setProductDraft((d) => ({
+                                  ...d,
+                                  imageUrl: primaryUrlInput.trim(),
+                                }));
+                                setPrimaryUrlInput('');
+                              }}
+                              className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                            >
+                              Тавих
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className={`rounded-xl border p-4 lg:col-span-7 ${t.subCard}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className={`text-xs font-semibold ${t.textPrimary}`}>
+                            Нэмэлт цомгийн зургууд ({productDraft.galleryUrls.length}/4)
+                          </p>
+                          <p className={`mt-0.5 text-[11px] ${t.textFaint}`}>
+                            Барааны дэлгэрэнгүй цонхонд олон өнцгөөс гүйлгэж харагдана.
+                          </p>
+                        </div>
+
+                        <label
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                            productDraft.galleryUrls.length >= 4 ? 'opacity-40 pointer-events-none' : ''
+                          } ${t.btnSecondary}`}
+                        >
+                          <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Цомогт нэмэх</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            disabled={uploadingPhoto || productDraft.galleryUrls.length >= 4}
+                            onChange={(e) => {
+                              void handleGalleryUpload(e.target.files);
+                              e.currentTarget.value = '';
+                            }}
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="mt-3 flex gap-2">
+                        <input
+                          type="url"
+                          value={galleryUrlInput}
+                          onChange={(e) => setGalleryUrlInput(e.target.value)}
+                          placeholder="Нэмэлт зургийн URL хаяг нэмэх..."
+                          className={`w-full rounded-lg border px-2.5 py-1.5 text-xs ${t.input}`}
+                        />
+                        <button
+                          type="button"
+                          disabled={productDraft.galleryUrls.length >= 4}
+                          onClick={() => {
+                            if (!galleryUrlInput.trim()) return;
+                            setProductDraft((d) => ({
+                              ...d,
+                              galleryUrls: [...d.galleryUrls, galleryUrlInput.trim()].slice(0, 4),
+                            }));
+                            setGalleryUrlInput('');
+                          }}
+                          className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer ${t.btnSecondary}`}
+                        >
+                          Нэмэх
+                        </button>
+                      </div>
+
+                      {productDraft.galleryUrls.length > 0 ? (
+                        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                          {productDraft.galleryUrls.map((url, idx) => (
+                            <div
+                              key={`${url.slice(0, 24)}-${idx}`}
+                              className={`overflow-hidden rounded-lg border ${t.panel}`}
+                            >
+                              <div className="flex h-20 w-full items-center justify-center bg-[radial-gradient(circle_at_50%_38%,rgba(74,58,240,0.28),#060616_74%)] p-1">
+                                <img
+                                  src={url}
+                                  alt={`Цомгийн зураг ${idx + 1}`}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-contain"
+                                />
+                              </div>
+                              <div className={`flex items-center justify-between gap-1 px-2 py-1 text-[11px] ${t.borderSoft} border-t`}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPrevPrimaryImageUrl(null);
+                                    setProductDraft((d) => {
+                                      const nextGallery = [...d.galleryUrls];
+                                      const picked = nextGallery.splice(idx, 1)[0];
+                                      if (d.imageUrl) nextGallery.push(d.imageUrl);
+                                      return {
+                                        ...d,
+                                        imageUrl: picked,
+                                        galleryUrls: nextGallery.slice(0, 4),
+                                      };
+                                    });
+                                  }}
+                                  className={`${t.accentText} hover:underline cursor-pointer`}
+                                >
+                                  Үндсэн
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={uploadingPhoto}
+                                  onClick={() => void handleRemoveGalleryBg(idx)}
+                                  title="Энгийн дэвсгэрийг арилгах"
+                                  className={`${t.textMuted} hover:underline disabled:opacity-40 cursor-pointer`}
+                                >
+                                  Дэвсгэр
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setProductDraft((d) => ({
+                                      ...d,
+                                      galleryUrls: d.galleryUrls.filter((_, i) => i !== idx),
+                                    }))
+                                  }
+                                  className="text-rose-400 hover:underline cursor-pointer"
+                                >
+                                  Хасах
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className={`mt-3 text-xs ${t.textFaint}`}>
+                          Одоогоор цомгийн нэмэлт зураг оруулаагүй байна.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Text & Specs Grid */}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div className="sm:col-span-2">
+                      <label htmlFor="pd-name" className={`block text-xs font-medium ${t.textMuted}`}>
+                        Хувцасны нэр *
+                      </label>
+                      <input
+                        id="pd-name"
+                        type="text"
+                        required
+                        value={productDraft.name}
+                        onChange={(e) => setProductDraft((d) => ({ ...d, name: e.target.value }))}
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="pd-cat" className={`block text-xs font-medium ${t.textMuted}`}>
+                        Ангилал
+                      </label>
+                      <select
+                        id="pd-cat"
+                        value={productDraft.category}
+                        onChange={(e) =>
+                          setProductDraft((d) => ({
+                            ...d,
+                            category: e.target.value as ProductCategory,
+                          }))
+                        }
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      >
+                        {activeCategories.map((cat) => (
+                          <option key={cat.id} value={cat.id}>
+                            {cat.label}
+                          </option>
+                        ))}
+                        {!activeCategories.some((c) => c.id === productDraft.category) && (
+                          <option value={productDraft.category}>
+                            {getCategoryLabel(productDraft.category, contentForm, activeCategories)}
+                          </option>
+                        )}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="pd-price" className={`block text-xs font-medium ${t.textMuted}`}>
+                        Үнэ (₮ / MNT)
+                      </label>
+                      <input
+                        id="pd-price"
+                        type="number"
+                        min="1"
+                        value={productDraft.price}
+                        onChange={(e) => setProductDraft((d) => ({ ...d, price: e.target.value }))}
+                        className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="pd-stock" className={`block text-xs font-medium ${t.textMuted}`}>
+                        Нийт үлдэгдэл (Автомат нийлбэр)
+                      </label>
+                      <input
+                        id="pd-stock"
+                        type="number"
+                        readOnly
+                        value={computeTotalStockFromSizes(
+                          syncSizeStockDraft(
+                            productDraft.sizesText
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                            productDraft.sizeStock,
+                            Number(productDraft.stock) || 0
+                          )
+                        )}
+                        className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs opacity-75 ${t.input}`}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="pd-sizes" className={`block text-xs font-medium ${t.textMuted}`}>
+                        Хэмжээнүүд (таслалаар)
+                      </label>
+                      <input
+                        id="pd-sizes"
+                        type="text"
+                        value={productDraft.sizesText}
+                        onChange={(e) => {
+                          const nextText = e.target.value;
+                          const parsed = nextText
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                            .slice(0, 10);
+                          setProductDraft((d) => {
+                            const nextMap = syncSizeStockDraft(
+                              parsed.length > 0 ? parsed : ['OS'],
+                              d.sizeStock,
+                              Number(d.stock) || 0
+                            );
+                            return {
+                              ...d,
+                              sizesText: nextText,
+                              sizeStock: nextMap,
+                              stock: String(computeTotalStockFromSizes(nextMap, parsed)),
+                            };
+                          });
+                        }}
+                        className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      />
+                    </div>
+
+                    {/* Per-Size Stock Breakdown Editor */}
+                    <div className={`sm:col-span-3 rounded-lg border p-3.5 ${t.subCard}`}>
+                      <p className={`text-xs font-semibold ${t.textPrimary}`}>
+                        Хэмжээ тус бүрийн үлдэгдэл
+                      </p>
+                      <p className={`mt-0.5 text-[11px] ${t.textFaint}`}>
+                        0 ширхэгтэй размер дэлгүүр дээр автоматаар «Дууссан» төлөвт шилжинэ.
+                      </p>
+                      <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-6">
+                        {(productDraft.sizesText
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                          .slice(0, 10).length > 0
+                          ? productDraft.sizesText
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean)
+                              .slice(0, 10)
+                          : ['OS']
+                        ).map((sz) => (
+                          <div key={sz} className="space-y-1">
+                            <label
+                              htmlFor={`pd-sz-${sz}`}
+                              className={`block font-mono-data text-[11px] font-semibold ${t.textMuted}`}
+                            >
+                              Размер {sz}
+                            </label>
+                            <input
+                              id={`pd-sz-${sz}`}
+                              type="number"
+                              min="0"
+                              max="100000"
+                              value={productDraft.sizeStock[sz] ?? 0}
+                              onChange={(e) => {
+                                const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                setProductDraft((d) => {
+                                  const nextMap = { ...d.sizeStock, [sz]: val };
+                                  const parsed = d.sizesText
+                                    .split(',')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean);
+                                  return {
+                                    ...d,
+                                    sizeStock: nextMap,
+                                    stock: String(computeTotalStockFromSizes(nextMap, parsed)),
+                                  };
+                                });
+                              }}
+                              className={`font-mono-data w-full rounded border px-2.5 py-1.5 text-xs ${t.input}`}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Category vs Individual Size Chart Toggle & Editor */}
+                    <div className={`sm:col-span-3 rounded-lg border p-3.5 ${t.subCard}`}>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <p className={`text-xs font-semibold ${t.textPrimary}`}>
+                            Хэмжээний хүснэгтийн тохиргоо (Ангилал эсвэл Тусгай)
+                          </p>
+                          <p className={`mt-0.5 text-[11px] ${t.textFaint}`}>
+                            Ангиллын ерөнхий хэмжээ ашиглах эсвэл яг энэ загварт тохирсон тусгай хэмжилт оруулна уу.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setProductDraft((d) => ({
+                                ...d,
+                                useCustomSizeChart: false,
+                              }))
+                            }
+                            className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
+                              !productDraft.useCustomSizeChart ? t.btnPrimary : t.btnSecondary
+                            }`}
+                          >
+                            Ангиллын үндсэн хэмжээ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setProductDraft((d) => {
+                                const parsed = d.sizesText
+                                  .split(',')
+                                  .map((s) => s.trim())
+                                  .filter(Boolean)
+                                  .slice(0, 10);
+                                const existingOrDefault =
+                                  d.customSizeChart ??
+                                  buildDefaultCustomSizeChartForProduct(
+                                    {
+                                      category: d.category,
+                                      garmentType: d.garmentType,
+                                      sizes: parsed,
+                                    },
+                                    sizeChartsForm
+                                  );
+                                return {
+                                  ...d,
+                                  useCustomSizeChart: true,
+                                  customSizeChart: existingOrDefault,
+                                };
+                              })
+                            }
+                            className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
+                              productDraft.useCustomSizeChart ? t.btnPrimary : t.btnSecondary
+                            }`}
+                          >
+                            Энэ загварт тусгай хэмжээ
+                          </button>
+                        </div>
+                      </div>
+
+                      {productDraft.useCustomSizeChart && productDraft.customSizeChart && (
+                        <div className={`mt-3 space-y-3 border-t pt-3 ${t.borderSoft}`}>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              <span className={t.textMuted}>Хүснэгтийн төрөл:</span>
+                              {(
+                                [
+                                  ['tops', 'Дээд хувцас'],
+                                  ['bottoms', 'Өмд'],
+                                  ['accessories', 'Аксессуар'],
+                                ] as const
+                              ).map(([modeId, modeLabel]) => (
+                                <button
+                                  key={modeId}
+                                  type="button"
+                                  onClick={() =>
+                                    setProductDraft((d) => {
+                                      const parsed = d.sizesText
+                                        .split(',')
+                                        .map((s) => s.trim())
+                                        .filter(Boolean)
+                                        .slice(0, 10);
+                                      const generated = buildDefaultCustomSizeChartForProduct(
+                                        {
+                                          category:
+                                            modeId === 'bottoms'
+                                              ? 'Bottoms'
+                                              : modeId === 'accessories'
+                                              ? 'Accessories'
+                                              : d.category === 'Tees'
+                                              ? 'Tees'
+                                              : 'Hoodies',
+                                          garmentType:
+                                            modeId === 'bottoms'
+                                              ? 'cargo'
+                                              : modeId === 'accessories'
+                                              ? 'cap'
+                                              : d.garmentType,
+                                          sizes: parsed,
+                                        },
+                                        sizeChartsForm
+                                      );
+                                      return {
+                                        ...d,
+                                        customSizeChart: {
+                                          ...generated,
+                                          mode: modeId,
+                                        },
+                                      };
+                                    })
+                                  }
+                                  className={`rounded px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                                    productDraft.customSizeChart?.mode === modeId
+                                      ? t.navActive
+                                      : t.btnSecondary
+                                  }`}
+                                >
+                                  {modeLabel}
+                                </button>
+                              ))}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setProductDraft((d) => {
+                                  const parsed = d.sizesText
+                                    .split(',')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean)
+                                    .slice(0, 10);
+                                  return {
+                                    ...d,
+                                    customSizeChart: buildDefaultCustomSizeChartForProduct(
+                                      {
+                                        category: d.category,
+                                        garmentType: d.garmentType,
+                                        sizes: parsed,
+                                      },
+                                      sizeChartsForm
+                                    ),
+                                  };
+                                })
+                              }
+                              className={`rounded px-2.5 py-1 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                            >
+                              Размерууд & ангиллаас шинэчлэх
+                            </button>
+                          </div>
+
+                          {productDraft.customSizeChart.mode === 'accessories' ? (
+                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                              <div>
+                                <label className={`block text-[11px] ${t.textMuted}`}>
+                                  Хэмжээний нэр
+                                </label>
+                                <input
+                                  type="text"
+                                  value={productDraft.customSizeChart.accessorySizeLabel ?? 'Нэг размер (OS)'}
+                                  onChange={(e) =>
+                                    setProductDraft((d) =>
+                                      d.customSizeChart
+                                        ? {
+                                            ...d,
+                                            customSizeChart: {
+                                              ...d.customSizeChart,
+                                              accessorySizeLabel: e.target.value,
+                                            },
+                                          }
+                                        : d
+                                    )
+                                  }
+                                  className={`mt-1 w-full rounded border px-2 py-1 text-xs ${t.input}`}
+                                />
+                              </div>
+                              <div>
+                                <label className={`block text-[11px] ${t.textMuted}`}>
+                                  Хүрээ
+                                </label>
+                                <input
+                                  type="text"
+                                  value={productDraft.customSizeChart.accessoryRange ?? '55 – 61 см'}
+                                  onChange={(e) =>
+                                    setProductDraft((d) =>
+                                      d.customSizeChart
+                                        ? {
+                                            ...d,
+                                            customSizeChart: {
+                                              ...d.customSizeChart,
+                                              accessoryRange: e.target.value,
+                                            },
+                                          }
+                                        : d
+                                    )
+                                  }
+                                  className={`mt-1 w-full rounded border px-2 py-1 text-xs ${t.input}`}
+                                />
+                              </div>
+                              <div>
+                                <label className={`block text-[11px] ${t.textMuted}`}>
+                                  Тайлбар
+                                </label>
+                                <input
+                                  type="text"
+                                  value={productDraft.customSizeChart.accessoryNote ?? ''}
+                                  onChange={(e) =>
+                                    setProductDraft((d) =>
+                                      d.customSizeChart
+                                        ? {
+                                            ...d,
+                                            customSizeChart: {
+                                              ...d.customSizeChart,
+                                              accessoryNote: e.target.value,
+                                            },
+                                          }
+                                        : d
+                                    )
+                                  }
+                                  className={`mt-1 w-full rounded border px-2 py-1 text-xs ${t.input}`}
+                                />
+                              </div>
+                            </div>
+                          ) : productDraft.customSizeChart.mode === 'bottoms' ? (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left text-xs">
+                                <thead>
+                                  <tr className={`border-b ${t.borderSoft} ${t.textMuted}`}>
+                                    <th className="py-1.5 pr-2">Размер</th>
+                                    <th className="py-1.5 pr-2">Өндөр</th>
+                                    <th className="py-1.5 pr-2">Жин</th>
+                                    <th className="py-1.5 pr-2">Бэлхүүс (см)</th>
+                                    <th className="py-1.5 pr-2">Урт (см)</th>
+                                    <th className="py-1.5">Гуя (см)</th>
+                                  </tr>
+                                </thead>
+                                <tbody className={`divide-y ${t.divide}`}>
+                                  {(productDraft.customSizeChart.bottoms ?? []).map((row, idx) => (
+                                    <tr key={`${row.size}-${idx}`}>
+                                      <td className="font-mono-data py-1.5 pr-2 font-semibold">
+                                        {row.size}
+                                      </td>
+                                      <td className="py-1.5 pr-2">
+                                        <input
+                                          type="text"
+                                          value={row.heightRange}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      bottoms: (d.customSizeChart.bottoms ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, heightRange: e.target.value }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`w-28 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                      <td className="py-1.5 pr-2">
+                                        <input
+                                          type="text"
+                                          value={row.weightRange}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      bottoms: (d.customSizeChart.bottoms ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, weightRange: e.target.value }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`w-24 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                      <td className="py-1.5 pr-2">
+                                        <input
+                                          type="number"
+                                          value={row.waistCm}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      bottoms: (d.customSizeChart.bottoms ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, waistCm: Number(e.target.value) || 0 }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                      <td className="py-1.5 pr-2">
+                                        <input
+                                          type="number"
+                                          value={row.lengthCm}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      bottoms: (d.customSizeChart.bottoms ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, lengthCm: Number(e.target.value) || 0 }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                      <td className="py-1.5">
+                                        <input
+                                          type="number"
+                                          value={row.thighCm}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      bottoms: (d.customSizeChart.bottoms ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, thighCm: Number(e.target.value) || 0 }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left text-xs">
+                                <thead>
+                                  <tr className={`border-b ${t.borderSoft} ${t.textMuted}`}>
+                                    <th className="py-1.5 pr-2">Размер</th>
+                                    <th className="py-1.5 pr-2">Өндөр</th>
+                                    <th className="py-1.5 pr-2">Жин</th>
+                                    <th className="py-1.5 pr-2">Цээж (см)</th>
+                                    <th className="py-1.5 pr-2">Мөр (см)</th>
+                                    <th className="py-1.5 pr-2">Урт (см)</th>
+                                    <th className="py-1.5">Ханцуй (см)</th>
+                                  </tr>
+                                </thead>
+                                <tbody className={`divide-y ${t.divide}`}>
+                                  {(productDraft.customSizeChart.tops ?? []).map((row, idx) => (
+                                    <tr key={`${row.size}-${idx}`}>
+                                      <td className="font-mono-data py-1.5 pr-2 font-semibold">
+                                        {row.size}
+                                      </td>
+                                      <td className="py-1.5 pr-2">
+                                        <input
+                                          type="text"
+                                          value={row.heightRange}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      tops: (d.customSizeChart.tops ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, heightRange: e.target.value }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`w-28 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                      <td className="py-1.5 pr-2">
+                                        <input
+                                          type="text"
+                                          value={row.weightRange}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      tops: (d.customSizeChart.tops ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, weightRange: e.target.value }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`w-24 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                      <td className="py-1.5 pr-2">
+                                        <input
+                                          type="number"
+                                          value={row.chestCm}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      tops: (d.customSizeChart.tops ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, chestCm: Number(e.target.value) || 0 }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                      <td className="py-1.5 pr-2">
+                                        <input
+                                          type="number"
+                                          value={row.shoulderCm}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      tops: (d.customSizeChart.tops ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, shoulderCm: Number(e.target.value) || 0 }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                      <td className="py-1.5 pr-2">
+                                        <input
+                                          type="number"
+                                          value={row.lengthCm}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      tops: (d.customSizeChart.tops ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, lengthCm: Number(e.target.value) || 0 }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                      <td className="py-1.5">
+                                        <input
+                                          type="number"
+                                          value={row.sleeveCm}
+                                          onChange={(e) =>
+                                            setProductDraft((d) =>
+                                              d.customSizeChart
+                                                ? {
+                                                    ...d,
+                                                    customSizeChart: {
+                                                      ...d.customSizeChart,
+                                                      tops: (d.customSizeChart.tops ?? []).map(
+                                                        (r, i) =>
+                                                          i === idx
+                                                            ? { ...r, sleeveCm: Number(e.target.value) || 0 }
+                                                            : r
+                                                      ),
+                                                    },
+                                                  }
+                                                : d
+                                            )
+                                          }
+                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                        />
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="pd-fabric" className={`block text-xs font-medium ${t.textMuted}`}>
+                        Даавуу ба бүтэц
+                      </label>
+                      <input
+                        id="pd-fabric"
+                        type="text"
+                        value={productDraft.fabricSpec}
+                        onChange={(e) =>
+                          setProductDraft((d) => ({ ...d, fabricSpec: e.target.value }))
+                        }
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="pd-drop" className={`block text-xs font-medium ${t.textMuted}`}>
+                        Цувралын шошго
+                      </label>
+                      <input
+                        id="pd-drop"
+                        type="text"
+                        value={productDraft.dropTag}
+                        onChange={(e) =>
+                          setProductDraft((d) => ({ ...d, dropTag: e.target.value }))
+                        }
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label htmlFor="pd-desc" className={`block text-xs font-medium ${t.textMuted}`}>
+                        Дэлгэрэнгүй тайлбар текст
+                      </label>
+                      <textarea
+                        id="pd-desc"
+                        rows={2}
+                        value={productDraft.description}
+                        onChange={(e) =>
+                          setProductDraft((d) => ({ ...d, description: e.target.value }))
+                        }
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs leading-relaxed ${t.input}`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className={`flex flex-wrap items-center justify-between gap-4 border-t pt-4 ${t.borderSoft}`}>
+                    <div className="flex flex-wrap items-center gap-5">
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={productDraft.active}
+                          onChange={(e) =>
+                            setProductDraft((d) => ({ ...d, active: e.target.checked }))
+                          }
+                          className="h-4 w-4 accent-[#6F68D8]"
+                        />
+                        <span className={t.textPrimary}>Дэлгүүр дээр ил харагдах (Идэвхтэй)</span>
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={productDraft.featured}
+                          onChange={(e) =>
+                            setProductDraft((d) => ({ ...d, featured: e.target.checked }))
+                          }
+                          className="h-4 w-4 accent-[#6F68D8]"
+                        />
+                        <span className={t.textPrimary}>Нүүр хуудасны «Онцлох» хэсэгт гаргах (дээд тал нь 3)</span>
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditorMode('closed')}
+                        className={`rounded-lg px-4 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                      >
+                        Болих
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={busyAction || uploadingPhoto}
+                        className={`rounded-lg px-5 py-2 text-xs font-semibold disabled:opacity-50 cursor-pointer ${t.btnPrimary}`}
+                      >
+                        {editorMode === 'new' ? 'Шинэ загвар хадгалах' : 'Өөрчлөлтийг хадгалах'}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {/* Inventory Table */}
+              <div className={`overflow-x-auto rounded-xl border ${t.card}`}>
+                <table className="w-full text-left text-[13px]">
+                  <thead>
+                    <tr className={`border-b ${t.borderSoft} ${t.tableHead}`}>
+                      <th className="px-3 py-3 font-medium">Дараалал</th>
+                      <th className="px-4 py-3 font-medium">Зураг</th>
+                      <th className="px-4 py-3 font-medium">Хувцасны нэр &amp; Тайлбар</th>
+                      <th className="px-4 py-3 font-medium">Ангилал</th>
+                      <th className="px-4 py-3 text-right font-medium">Үнэ</th>
+                      <th className="px-4 py-3 text-right font-medium">Үлдэгдэл (Хэмжээгээр)</th>
+                      <th className="px-4 py-3 text-right font-medium">Үйлдэл</th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${t.divide}`}>
+                    {filteredInventoryProducts.map((product) => {
+                      const totalStock = getTotalProductStock(product);
+                      const isLow = hasLowStockWarning(product, 3);
+                      const globalIdx = products.findIndex((p) => p.id === product.id);
+                      return (
+                        <tr key={product.id} className={t.rowHover}>
+                          <td className="px-3 py-3">
+                            <div className="flex items-center gap-1">
+                              <div className="flex flex-col gap-0.5">
+                                <button
+                                  type="button"
+                                  disabled={busyAction || globalIdx <= 0}
+                                  onClick={() => void handleMoveProductOrder(product.id, -1)}
+                                  aria-label={`${product.name} дээш зөөх`}
+                                  className={`rounded p-0.5 disabled:opacity-25 cursor-pointer ${t.btnSecondary}`}
+                                >
+                                  <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyAction || globalIdx >= products.length - 1}
+                                  onClick={() => void handleMoveProductOrder(product.id, 1)}
+                                  aria-label={`${product.name} доош зөөх`}
+                                  className={`rounded p-0.5 disabled:opacity-25 cursor-pointer ${t.btnSecondary}`}
+                                >
+                                  <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleToggleFeatured(product)}
+                                title={
+                                  product.featured
+                                    ? 'Онцлох хэсгээс хасах'
+                                    : 'Нүүр хуудасны Онцлох хэсэгт гаргах'
+                                }
+                                aria-label={`${product.name} онцлох төлөв солих`}
+                                className={`rounded-md p-1.5 cursor-pointer ${
+                                  product.featured
+                                    ? 'bg-amber-400/15 text-amber-400'
+                                    : `${t.textFaint} hover:text-amber-400`
+                                }`}
+                              >
+                                <Star
+                                  className="h-3.5 w-3.5"
+                                  fill={product.featured ? 'currentColor' : 'none'}
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex h-12 w-10 items-center justify-center overflow-hidden rounded-md border border-[rgba(132,124,250,0.24)] bg-[radial-gradient(circle_at_50%_38%,rgba(74,58,240,0.28),#060616_74%)] p-0.5">
+                              {product.imageUrl ? (
+                                <img
+                                  src={product.imageUrl}
+                                  alt={product.name}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-contain"
+                                />
+                              ) : (
+                                <MotifRenderer motifType={product.motifType} className="h-7 w-7" />
+                              )}
+                            </div>
+                          </td>
+                          <td className="max-w-xs px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className={`font-medium ${t.textPrimary}`}>{product.name}</p>
+                              {product.featured && (
+                                <span className="rounded bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400">
+                                  Онцлох
+                                </span>
+                              )}
+                              {product.customSizeChart && (
+                                <span className="rounded bg-[#6F68D8]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#A9A0FF]">
+                                  Тусгай хэмжээ
+                                </span>
+                              )}
+                            </div>
+                            <p className={`mt-0.5 truncate text-xs ${t.textMuted}`}>
+                              {product.sku} · {product.fabricSpec}
+                            </p>
+                          </td>
+                          <td className={`px-4 py-3 text-xs ${t.textMuted}`}>
+                            {getCategoryLabel(product.category, contentForm, activeCategories)}
+                          </td>
+                          <td className={`font-mono-data px-4 py-3 text-right ${t.textPrimary}`}>
+                            {formatCurrency(product.price)}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="flex flex-col items-end gap-1">
+                              <div className="flex items-center gap-1.5">
+                                {totalStock <= 0 ? (
+                                  <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-400">
+                                    Дууссан
+                                  </span>
+                                ) : isLow ? (
+                                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400">
+                                    Бага үлдэгдэл
+                                  </span>
+                                ) : null}
+                                <span className={`font-mono-data font-semibold ${t.textPrimary}`}>
+                                  {totalStock}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap justify-end gap-1">
+                                {product.sizes.map((sz) => {
+                                  const qty = getSizeStock(product, sz);
+                                  return (
+                                    <span
+                                      key={sz}
+                                      className={`font-mono-data rounded px-1.5 py-0.5 text-[10px] ${
+                                        qty <= 0
+                                          ? 'bg-rose-500/15 text-rose-400'
+                                          : qty <= 3
+                                          ? 'bg-amber-500/15 text-amber-400'
+                                          : calmLight
+                                          ? 'bg-[#EEF0F6] text-[#454C60]'
+                                          : 'bg-white/5 text-[#9BA2B8]'
+                                      }`}
+                                    >
+                                      {sz}:{qty}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleQuickStockDelta(product, -1)}
+                                className={`rounded-md px-2 py-1 text-[11px] cursor-pointer ${t.btnSecondary}`}
+                              >
+                                -1
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleQuickStockDelta(product, 5)}
+                                className={`rounded-md px-2 py-1 text-[11px] cursor-pointer ${t.btnSecondary}`}
+                              >
+                                +5
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setProductDraft(draftFromProduct(product));
+                                  setPrevPrimaryImageUrl(null);
+                                  setPrimaryUrlInput('');
+                                  setGalleryUrlInput('');
+                                  setEditorMode('edit');
+                                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
+                                aria-label={`${product.name} засах`}
+                                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                              >
+                                <Edit3 className="h-3 w-3" aria-hidden="true" />
+                                <span>Зураг &amp; Засах</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onUpsertProduct({ ...product, active: !product.active }, false)
+                                }
+                                className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                                  product.active
+                                    ? calmLight
+                                      ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
+                                      : 'border border-emerald-500/35 text-emerald-300'
+                                    : calmLight
+                                    ? 'border border-rose-300 bg-rose-50 text-rose-800'
+                                    : 'border border-rose-500/35 text-rose-300'
+                                }`}
+                              >
+                                {product.active ? 'Идэвхтэй' : 'Нуугдсан'}
+                              </button>
+                              {confirmDeleteProductId === product.id ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteProductConfirm(product)}
+                                  className="rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                                >
+                                  Батлах
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteProductId(product.id)}
+                                  aria-label={`${product.name} устгах`}
+                                  className="rounded-md border border-rose-500/30 p-1.5 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {filteredInventoryProducts.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className={`px-4 py-10 text-center text-xs ${t.textMuted}`}>
+                          Хайлт болон шүүлтэд тохирох хувцас олдсонгүй.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* PAGE CONTENT TEXT EDITOR TAB */}
+          {activeTab === 'content' && (
+            <form onSubmit={(e) => void handleSaveSiteContent(e)} className="space-y-6">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className={`text-base font-semibold ${t.textPrimary}`}>
+                    Веб хуудасны бүх текстийг тохируулах
+                  </h2>
+                  <p className={`mt-1 text-xs ${t.textMuted}`}>
+                    Цэс, эхлэл хэсэг, цуглуулга, захиалах заавар, хэмжээний хуудас, сагс болон
+                    захиалга хянагчийн бүх текстийг шууд шинэчилж хадгална уу.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContentForm({ ...DEFAULT_SITE_CONTENT });
+                      showToast('Бүх текстийг анхны утга руу буцаалаа. Хадгалах товч дарна уу.');
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Анхны утга</span>
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busyAction}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-5 py-2 text-xs font-semibold disabled:opacity-50 cursor-pointer ${t.btnPrimary}`}
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{busyAction ? 'Хадгалж байна...' : 'Бүх текстийг хадгалах'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className={`flex flex-wrap gap-1 rounded-lg border p-1 ${t.panel}`}>
+                  {CONTENT_GROUPS.map((g) => {
+                    const count =
+                      g.id === 'all'
+                        ? CONTENT_FIELDS.length
+                        : CONTENT_FIELDS.filter((f) => f.group === g.id).length;
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => setContentGroup(g.id)}
+                        className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                          contentGroup === g.id ? t.navActive : t.textMuted
+                        }`}
+                      >
+                        {g.label} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="relative sm:w-64">
+                  <Search
+                    className={`pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 ${t.textFaint}`}
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={contentSearch}
+                    onChange={(e) => setContentSearch(e.target.value)}
+                    placeholder="Текст эсвэл хэсэг хайх..."
+                    className={`w-full rounded-lg border py-2 pl-9 pr-3 text-xs ${t.input}`}
+                  />
+                </div>
+              </div>
+
+              {(contentGroup === 'all' || contentGroup === 'nav') && (
+                <div className={`space-y-4 rounded-xl border p-5 ${t.card}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                        Instagram хуудас холбох
+                      </h3>
+                      <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                        Эхлэл хэсэг (Hero) болон Хөл хэсэгт (Footer) харагдах Instagram хаяг ба холбоос.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className={`block text-xs font-medium ${t.textMuted}`}>
+                        Instagram нэр (Handle)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={60}
+                        placeholder="@zyvesque"
+                        value={contentForm.instagramHandle}
+                        onChange={(e) => {
+                          const handle = e.target.value;
+                          const clean = handle.replace(/^@/, '').trim();
+                          setContentForm((prev) => ({
+                            ...prev,
+                            instagramHandle: handle,
+                            instagramUrl:
+                              clean &&
+                              (prev.instagramUrl === 'https://instagram.com/zyvesque' ||
+                                prev.instagramUrl.startsWith('https://instagram.com/'))
+                                ? `https://instagram.com/${clean}`
+                                : prev.instagramUrl,
+                          }));
+                        }}
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      />
+                    </div>
+                    <div>
+                      <label className={`block text-xs font-medium ${t.textMuted}`}>
+                        Instagram бүтэн холбоос (URL)
+                      </label>
+                      <input
+                        type="url"
+                        maxLength={200}
+                        placeholder="https://instagram.com/zyvesque"
+                        value={contentForm.instagramUrl}
+                        onChange={(e) =>
+                          setContentForm((prev) => ({ ...prev, instagramUrl: e.target.value }))
+                        }
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {(contentGroup === 'all' || contentGroup === 'catalog') && (
+                <div className={`space-y-4 rounded-xl border p-5 ${t.card}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                        Цуглуулгын ангилал нэмэх ба хасах ({categoriesForm.length})
+                      </h3>
+                      <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                        Дэлгүүрийн шүүлтүүрийн мөрөнд («Бүгд»-ийн ард) харагдах ангиллуудыг шууд нэмэх,
+                        нэр солих болон устгах боломжтой.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() =>
+                          void persistCategories(
+                            DEFAULT_STORE_CATEGORIES,
+                            'Анхны 5 ангилал сэргээгдлээ.'
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                        <span>Анхны 5 сэргээх</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() =>
+                          void persistCategories(categoriesForm, 'Ангиллын өөрчлөлт хадгалагдлаа.')
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                      >
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Ангилал хадгалах</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={newCategoryLabel}
+                      onChange={(e) => setNewCategoryLabel(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleAddCategory();
+                        }
+                      }}
+                      placeholder="Шинэ ангиллын нэр (жишээ: Малгай, Цүнх)..."
+                      className={`min-w-[220px] flex-1 rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void handleAddCategory()}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Нэмэх</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {categoriesForm.map((cat, idx) => (
+                      <div
+                        key={cat.id}
+                        className={`flex items-center gap-2 rounded-lg border p-2.5 ${t.subCard}`}
+                      >
+                        <input
+                          type="text"
+                          maxLength={60}
+                          aria-label={`${cat.label} ангиллын нэр`}
+                          value={cat.label}
+                          onChange={(e) =>
+                            setCategoriesForm((prev) =>
+                              prev.map((row) =>
+                                row.id === cat.id ? { ...row, label: e.target.value } : row
+                              )
+                            )
+                          }
+                          className={`min-w-0 flex-1 rounded border px-2.5 py-1.5 text-xs font-medium ${t.input}`}
+                        />
+                        <button
+                          type="button"
+                          disabled={busyAction || idx === 0}
+                          onClick={() => void handleMoveCategory(idx, -1)}
+                          aria-label={`${cat.label} дээш зөөх`}
+                          className={`rounded p-1 disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
+                        >
+                          <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction || idx === categoriesForm.length - 1}
+                          onClick={() => void handleMoveCategory(idx, 1)}
+                          aria-label={`${cat.label} доош зөөх`}
+                          className={`rounded p-1 disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
+                        >
+                          <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => void handleRemoveCategory(cat.id)}
+                          aria-label={`${cat.label} ангилал устгах`}
+                          className="rounded-md border border-rose-500/30 p-1.5 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(contentGroup === 'all' || contentGroup === 'sizing') && (
+                <div className={`space-y-4 rounded-xl border p-5 ${t.card}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                        Хэмжээний хүснэгтийн тоон үзүүлэлт засах
+                      </h3>
+                      <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                        «Хэмжээ» хуудсанд харагдах цээж, мөр, урт, бэлхүүсний хэмжээнүүдийг эндээс засаад дээрх Хадгалах товчийг дарна уу.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSizeChartsForm(DEFAULT_STORE_SIZE_CHARTS);
+                        showToast('Хэмжээний хүснэгт анхны утга руу буцлаа. Хадгалах товч дарна уу.');
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                    >
+                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      <span>Анхны хэмжээ</span>
+                    </button>
+                  </div>
+
+                  <div className={`inline-flex flex-wrap gap-1 rounded-lg border p-1 ${t.panel}`}>
+                    {(
+                      [
+                        ['tops', 'Хүүди / Куртка'],
+                        ['tees', 'Футболк'],
+                        ['bottoms', 'Өмд'],
+                        ['accessories', 'Аксессуар'],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setSizeChartEditTab(id)}
+                        className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                          sizeChartEditTab === id ? t.navActive : t.textMuted
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {sizeChartEditTab === 'accessories' ? (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div>
+                        <label className={`block text-[11px] font-medium ${t.textMuted}`}>
+                          Хэмжээний нэр
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={sizeChartsForm.accessorySizeLabel}
+                          onChange={(e) =>
+                            setSizeChartsForm((prev) => ({
+                              ...prev,
+                              accessorySizeLabel: e.target.value,
+                            }))
+                          }
+                          className={`mt-1 w-full rounded-lg border px-3 py-1.5 text-xs ${t.input}`}
+                        />
+                      </div>
+                      <div>
+                        <label className={`block text-[11px] font-medium ${t.textMuted}`}>
+                          Хүрээ (ж.нь: 55 – 61 см)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={sizeChartsForm.accessoryRange}
+                          onChange={(e) =>
+                            setSizeChartsForm((prev) => ({
+                              ...prev,
+                              accessoryRange: e.target.value,
+                            }))
+                          }
+                          className={`mt-1 w-full rounded-lg border px-3 py-1.5 text-xs ${t.input}`}
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className={`block text-[11px] font-medium ${t.textMuted}`}>
+                          Нэмэлт тайлбар
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={300}
+                          value={sizeChartsForm.accessoryNote}
+                          onChange={(e) =>
+                            setSizeChartsForm((prev) => ({
+                              ...prev,
+                              accessoryNote: e.target.value,
+                            }))
+                          }
+                          className={`mt-1 w-full rounded-lg border px-3 py-1.5 text-xs ${t.input}`}
+                        />
+                      </div>
+                    </div>
+                  ) : sizeChartEditTab === 'bottoms' ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className={`border-b ${t.borderSoft} ${t.textMuted}`}>
+                            <th className="py-2 pr-2">Размер</th>
+                            <th className="py-2 pr-2">Өндөр</th>
+                            <th className="py-2 pr-2">Жин</th>
+                            <th className="py-2 pr-2">Бэлхүүс (см)</th>
+                            <th className="py-2 pr-2">Урт (см)</th>
+                            <th className="py-2">Гуя (см)</th>
+                          </tr>
+                        </thead>
+                        <tbody className={`divide-y ${t.divide}`}>
+                          {sizeChartsForm.bottoms.map((row, idx) => (
+                            <tr key={row.size}>
+                              <td className="font-mono-data py-2 pr-2 font-semibold">{row.size}</td>
+                              <td className="py-2 pr-2">
+                                <input
+                                  type="text"
+                                  value={row.heightRange}
+                                  onChange={(e) =>
+                                    setSizeChartsForm((prev) => ({
+                                      ...prev,
+                                      bottoms: prev.bottoms.map((r, i) =>
+                                        i === idx ? { ...r, heightRange: e.target.value } : r
+                                      ),
+                                    }))
+                                  }
+                                  className={`w-28 rounded border px-2 py-1 text-xs ${t.input}`}
+                                />
+                              </td>
+                              <td className="py-2 pr-2">
+                                <input
+                                  type="text"
+                                  value={row.weightRange}
+                                  onChange={(e) =>
+                                    setSizeChartsForm((prev) => ({
+                                      ...prev,
+                                      bottoms: prev.bottoms.map((r, i) =>
+                                        i === idx ? { ...r, weightRange: e.target.value } : r
+                                      ),
+                                    }))
+                                  }
+                                  className={`w-24 rounded border px-2 py-1 text-xs ${t.input}`}
+                                />
+                              </td>
+                              <td className="py-2 pr-2">
+                                <input
+                                  type="number"
+                                  value={row.waistCm}
+                                  onChange={(e) =>
+                                    setSizeChartsForm((prev) => ({
+                                      ...prev,
+                                      bottoms: prev.bottoms.map((r, i) =>
+                                        i === idx ? { ...r, waistCm: Number(e.target.value) || 0 } : r
+                                      ),
+                                    }))
+                                  }
+                                  className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                />
+                              </td>
+                              <td className="py-2 pr-2">
+                                <input
+                                  type="number"
+                                  value={row.lengthCm}
+                                  onChange={(e) =>
+                                    setSizeChartsForm((prev) => ({
+                                      ...prev,
+                                      bottoms: prev.bottoms.map((r, i) =>
+                                        i === idx ? { ...r, lengthCm: Number(e.target.value) || 0 } : r
+                                      ),
+                                    }))
+                                  }
+                                  className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                />
+                              </td>
+                              <td className="py-2">
+                                <input
+                                  type="number"
+                                  value={row.thighCm}
+                                  onChange={(e) =>
+                                    setSizeChartsForm((prev) => ({
+                                      ...prev,
+                                      bottoms: prev.bottoms.map((r, i) =>
+                                        i === idx ? { ...r, thighCm: Number(e.target.value) || 0 } : r
+                                      ),
+                                    }))
+                                  }
+                                  className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    (() => {
+                      const chartKey = sizeChartEditTab === 'tees' ? 'tees' : 'tops';
+                      const rows = sizeChartsForm[chartKey];
+                      return (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className={`border-b ${t.borderSoft} ${t.textMuted}`}>
+                                <th className="py-2 pr-2">Размер</th>
+                                <th className="py-2 pr-2">Өндөр</th>
+                                <th className="py-2 pr-2">Жин</th>
+                                <th className="py-2 pr-2">Цээж (см)</th>
+                                <th className="py-2 pr-2">Мөр (см)</th>
+                                <th className="py-2 pr-2">Урт (см)</th>
+                                <th className="py-2">Ханцуй (см)</th>
+                              </tr>
+                            </thead>
+                            <tbody className={`divide-y ${t.divide}`}>
+                              {rows.map((row, idx) => (
+                                <tr key={row.size}>
+                                  <td className="font-mono-data py-2 pr-2 font-semibold">
+                                    {row.size}
+                                  </td>
+                                  <td className="py-2 pr-2">
+                                    <input
+                                      type="text"
+                                      value={row.heightRange}
+                                      onChange={(e) =>
+                                        setSizeChartsForm((prev) => ({
+                                          ...prev,
+                                          [chartKey]: prev[chartKey].map((r, i) =>
+                                            i === idx ? { ...r, heightRange: e.target.value } : r
+                                          ),
+                                        }))
+                                      }
+                                      className={`w-28 rounded border px-2 py-1 text-xs ${t.input}`}
+                                    />
+                                  </td>
+                                  <td className="py-2 pr-2">
+                                    <input
+                                      type="text"
+                                      value={row.weightRange}
+                                      onChange={(e) =>
+                                        setSizeChartsForm((prev) => ({
+                                          ...prev,
+                                          [chartKey]: prev[chartKey].map((r, i) =>
+                                            i === idx ? { ...r, weightRange: e.target.value } : r
+                                          ),
+                                        }))
+                                      }
+                                      className={`w-24 rounded border px-2 py-1 text-xs ${t.input}`}
+                                    />
+                                  </td>
+                                  <td className="py-2 pr-2">
+                                    <input
+                                      type="number"
+                                      value={row.chestCm}
+                                      onChange={(e) =>
+                                        setSizeChartsForm((prev) => ({
+                                          ...prev,
+                                          [chartKey]: prev[chartKey].map((r, i) =>
+                                            i === idx
+                                              ? { ...r, chestCm: Number(e.target.value) || 0 }
+                                              : r
+                                          ),
+                                        }))
+                                      }
+                                      className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                    />
+                                  </td>
+                                  <td className="py-2 pr-2">
+                                    <input
+                                      type="number"
+                                      value={row.shoulderCm}
+                                      onChange={(e) =>
+                                        setSizeChartsForm((prev) => ({
+                                          ...prev,
+                                          [chartKey]: prev[chartKey].map((r, i) =>
+                                            i === idx
+                                              ? { ...r, shoulderCm: Number(e.target.value) || 0 }
+                                              : r
+                                          ),
+                                        }))
+                                      }
+                                      className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                    />
+                                  </td>
+                                  <td className="py-2 pr-2">
+                                    <input
+                                      type="number"
+                                      value={row.lengthCm}
+                                      onChange={(e) =>
+                                        setSizeChartsForm((prev) => ({
+                                          ...prev,
+                                          [chartKey]: prev[chartKey].map((r, i) =>
+                                            i === idx
+                                              ? { ...r, lengthCm: Number(e.target.value) || 0 }
+                                              : r
+                                          ),
+                                        }))
+                                      }
+                                      className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                    />
+                                  </td>
+                                  <td className="py-2">
+                                    <input
+                                      type="number"
+                                      value={row.sleeveCm}
+                                      onChange={(e) =>
+                                        setSizeChartsForm((prev) => ({
+                                          ...prev,
+                                          [chartKey]: prev[chartKey].map((r, i) =>
+                                            i === idx
+                                              ? { ...r, sleeveCm: Number(e.target.value) || 0 }
+                                              : r
+                                          ),
+                                        }))
+                                      }
+                                      className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                    />
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
+              )}
+
+              <div className={`grid grid-cols-1 gap-5 rounded-xl border p-6 md:grid-cols-2 ${t.card}`}>
+                {filteredContentFields.map((field) => (
+                  <div
+                    key={field.key}
+                    className={field.multiline ? 'md:col-span-2' : undefined}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={`sc-${field.key}`}
+                        className={`text-xs font-medium ${t.textPrimary}`}
+                      >
+                        {field.label}
+                      </label>
+                      {contentForm[field.key] !== DEFAULT_SITE_CONTENT[field.key] && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setContentForm((prev) => ({
+                              ...prev,
+                              [field.key]: DEFAULT_SITE_CONTENT[field.key],
+                            }))
+                          }
+                          className={`text-[11px] hover:underline cursor-pointer ${t.accentText}`}
+                        >
+                          Сэргээх
+                        </button>
+                      )}
+                    </div>
+                    {field.multiline ? (
+                      <textarea
+                        id={`sc-${field.key}`}
+                        rows={2}
+                        maxLength={400}
+                        value={contentForm[field.key]}
+                        onChange={(e) =>
+                          setContentForm((prev) => ({ ...prev, [field.key]: e.target.value }))
+                        }
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs leading-relaxed ${t.input}`}
+                      />
+                    ) : (
+                      <input
+                        id={`sc-${field.key}`}
+                        type="text"
+                        maxLength={400}
+                        value={contentForm[field.key]}
+                        onChange={(e) =>
+                          setContentForm((prev) => ({ ...prev, [field.key]: e.target.value }))
+                        }
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      />
+                    )}
+                  </div>
+                ))}
+                {filteredContentFields.length === 0 && (
+                  <p className={`py-8 text-center text-xs md:col-span-2 ${t.textMuted}`}>
+                    Хайлтад тохирох текст талбар олдсонгүй.
+                  </p>
+                )}
+              </div>
+            </form>
+          )}
+
+          {/* BANK ACCOUNT SETTINGS TAB */}
+          {activeTab === 'bank' && (
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <form
+                onSubmit={(e) => void handleSaveBankConfig(e)}
+                className={`space-y-4 rounded-xl border p-6 lg:col-span-7 ${t.card}`}
+              >
+                <div>
+                  <h2 className={`text-base font-semibold ${t.textPrimary}`}>
+                    Хүлээн авах банкны мэдээлэл
+                  </h2>
+                  <p className={`mt-1 text-xs ${t.textMuted}`}>
+                    Zyvesque хэрэглэгчдэд Банкны шилжүүлгийн төлбөрийн цонхонд шууд харагдана.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="cfg-bank" className={`block text-xs ${t.textMuted}`}>
+                      Банкны нэр
+                    </label>
+                    <input
+                      id="cfg-bank"
+                      type="text"
+                      value={bankForm.bankName}
+                      onChange={(e) => setBankForm((b) => ({ ...b, bankName: e.target.value }))}
+                      className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cfg-holder" className={`block text-xs ${t.textMuted}`}>
+                      Хүлээн авагчийн нэр
+                    </label>
+                    <input
+                      id="cfg-holder"
+                      type="text"
+                      value={bankForm.accountHolder}
+                      onChange={(e) =>
+                        setBankForm((b) => ({ ...b, accountHolder: e.target.value }))
+                      }
+                      className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="cfg-acct" className={`block text-xs ${t.textMuted}`}>
+                      Дансны / IBAN дугаар
+                    </label>
+                    <input
+                      id="cfg-acct"
+                      type="text"
+                      value={bankForm.accountNumber}
+                      onChange={(e) =>
+                        setBankForm((b) => ({ ...b, accountNumber: e.target.value }))
+                      }
+                      className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cfg-thresh" className={`block text-xs ${t.textMuted}`}>
+                      Үнэгүй хүргэлтийн босго (₮)
+                    </label>
+                    <input
+                      id="cfg-thresh"
+                      type="number"
+                      value={bankForm.freeShippingThreshold}
+                      onChange={(e) =>
+                        setBankForm((b) => ({
+                          ...b,
+                          freeShippingThreshold: Number(e.target.value),
+                        }))
+                      }
+                      className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cfg-fee" className={`block text-xs ${t.textMuted}`}>
+                      Хүргэлтийн хураамж (₮)
+                    </label>
+                    <input
+                      id="cfg-fee"
+                      type="number"
+                      value={bankForm.flatShippingFee}
+                      onChange={(e) =>
+                        setBankForm((b) => ({ ...b, flatShippingFee: Number(e.target.value) }))
+                      }
+                      className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="cfg-inst" className={`block text-xs ${t.textMuted}`}>
+                    Хэрэглэгчид харагдах шилжүүлгийн заавар
+                  </label>
+                  <textarea
+                    id="cfg-inst"
+                    rows={3}
+                    value={bankForm.transferInstructions}
+                    onChange={(e) =>
+                      setBankForm((b) => ({ ...b, transferInstructions: e.target.value }))
+                    }
+                    className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs leading-relaxed ${t.input}`}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busyAction}
+                  className={`rounded-lg px-5 py-2.5 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                >
+                  Банкны тохиргоо хадгалах
+                </button>
+              </form>
+
+              <div className="space-y-6 lg:col-span-5">
+                <div className={`rounded-xl border p-6 ${t.card}`}>
+                  <p className={`text-xs font-semibold ${t.accentText}`}>
+                    Төлбөрийн цонхонд харагдах байдал
+                  </p>
+                  <div className={`mt-4 rounded-xl border p-4 ${t.subCard}`}>
+                    <div className={`flex items-center gap-2 text-xs font-semibold ${t.accentText}`}>
+                      <Landmark className="h-4 w-4" aria-hidden="true" />
+                      <span>Хүлээн авах банкны данс</span>
+                    </div>
+                    <p className={`mt-2 text-xs leading-relaxed ${t.textMuted}`}>
+                      {bankForm.transferInstructions}
+                    </p>
+                    <dl className={`mt-4 space-y-2 border-t pt-3 text-xs ${t.borderSoft}`}>
+                      <div className="flex justify-between">
+                        <dt className={t.textMuted}>Банк</dt>
+                        <dd className={t.textPrimary}>{bankForm.bankName}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className={t.textMuted}>Хүлээн авагч</dt>
+                        <dd className={t.textPrimary}>{bankForm.accountHolder}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className={t.textMuted}>Дансны дугаар</dt>
+                        <dd className={`font-mono-data ${t.accentText}`}>{bankForm.accountNumber}</dd>
+                      </div>
+                    </dl>
+                  </div>
+                </div>
+
+                {/* Promo & Discount Codes Manager */}
+                <div className={`space-y-4 rounded-xl border p-6 ${t.card}`}>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Percent className={`h-4 w-4 ${t.accentText}`} aria-hidden="true" />
+                      <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                        Промо / Хямдралын кодууд
+                      </h3>
+                    </div>
+                    <p className={`mt-1 text-xs ${t.textMuted}`}>
+                      Худалдан авагчид төлбөрийн цонхон дээр код оруулж хямдрал эдлэх боломжтой.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={newPromoCode}
+                      onChange={(e) => setNewPromoCode(e.target.value.toUpperCase())}
+                      placeholder="КОД (ж.нь: ZYV15)"
+                      className={`font-mono-data rounded-lg border px-3 py-2 text-xs uppercase ${t.input}`}
+                    />
+                    <select
+                      aria-label="Хямдралын төрөл"
+                      value={newPromoType}
+                      onChange={(e) => setNewPromoType(e.target.value as 'percent' | 'fixed')}
+                      className={`rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    >
+                      <option value="percent">Хувиар (%)</option>
+                      <option value="fixed">Тогтмол дүн (₮)</option>
+                    </select>
+                    <input
+                      type="number"
+                      min="1"
+                      value={newPromoValue}
+                      onChange={(e) => setNewPromoValue(e.target.value)}
+                      placeholder={newPromoType === 'percent' ? 'Хямдрал (%)' : 'Хямдрал (₮)'}
+                      className={`font-mono-data rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      value={newPromoMinSubtotal}
+                      onChange={(e) => setNewPromoMinSubtotal(e.target.value)}
+                      placeholder="Доод дүн (₮, 0=хязгааргүй)"
+                      className={`font-mono-data rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => void handleAddPromoCode()}
+                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Промо код нэмэх</span>
+                  </button>
+
+                  <ul className={`divide-y text-xs ${t.divide}`}>
+                    {(storeConfig.promoCodes ?? []).map((promo) => (
+                      <li key={promo.code} className="flex items-center justify-between gap-2 py-2.5">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className={`font-mono-data font-semibold ${t.accentText}`}>
+                              {promo.code}
+                            </span>
+                            <span className={t.textPrimary}>
+                              {promo.type === 'percent'
+                                ? `-${promo.value}%`
+                                : `-${formatCurrency(promo.value)}`}
+                            </span>
+                          </div>
+                          {promo.minSubtotal && promo.minSubtotal > 0 && (
+                            <p className={`text-[11px] ${t.textFaint}`}>
+                              Доод дүн: {formatCurrency(promo.minSubtotal)}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => void handleTogglePromoActive(promo.code)}
+                            className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                              promo.active
+                                ? calmLight
+                                  ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
+                                  : 'border border-emerald-500/35 text-emerald-300'
+                                : t.btnSecondary
+                            }`}
+                          >
+                            {promo.active ? 'Идэвхтэй' : 'Зогссон'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => void handleDeletePromoCode(promo.code)}
+                            aria-label={`${promo.code} устгах`}
+                            className="rounded-md border border-rose-500/30 p-1 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                    {(storeConfig.promoCodes ?? []).length === 0 && (
+                      <li className={`py-4 text-center text-xs ${t.textMuted}`}>
+                        Одоогоор промо код үүсгээгүй байна.
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* OWNER SECURITY & ACCESS TAB */}
+          {activeTab === 'access' && (
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <div className={`space-y-4 rounded-xl border p-6 lg:col-span-6 ${t.card}`}>
+                <h2 className={`text-base font-semibold ${t.textPrimary}`}>
+                  Эзэмшигчийн аюулгүй байдлын мэдээлэл
+                </h2>
+                <dl className="space-y-3 text-xs">
+                  <div className={`flex items-center justify-between border-b pb-3 ${t.borderSoft}`}>
+                    <dt className={t.textMuted}>Үндсэн эзэмшигчийн имэйл</dt>
+                    <dd className={`font-mono-data ${t.accentText}`}>{BOOTSTRAPPED_ADMIN_EMAIL}</dd>
+                  </div>
+                  <div className={`flex items-center justify-between border-b pb-3 ${t.borderSoft}`}>
+                    <dt className={t.textMuted}>Таны одоогийн Firebase UID</dt>
+                    <dd className="flex items-center gap-2">
+                      <span className={`font-mono-data ${t.textPrimary}`}>{user?.uid}</span>
+                      {user?.uid && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopy('uid', user.uid)}
+                          aria-label="Firebase UID хуулах"
+                          className={`rounded p-1 cursor-pointer ${t.btnSecondary}`}
+                        >
+                          {copiedKey === 'uid' ? (
+                            <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                          )}
+                        </button>
+                      )}
+                    </dd>
+                  </div>
+                  <div className={`flex items-center justify-between border-b pb-3 ${t.borderSoft}`}>
+                    <dt className={t.textMuted}>Шууд админ холбоос</dt>
+                    <dd className={`font-mono-data ${t.textPrimary}`}>/admin</dd>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <dt className={t.textMuted}>Firestore дүрмийн хамгаалалт</dt>
+                    <dd className={calmLight ? 'text-emerald-700' : 'text-emerald-300'}>
+                      Зөвхөн баталгаажсан админ
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className={`space-y-4 rounded-xl border p-6 lg:col-span-6 ${t.card}`}>
+                <h2 className={`text-base font-semibold ${t.textPrimary}`}>
+                  Итгэмжлэгдсэн админ UID-ууд (/admins)
+                </h2>
+                <p className={`text-xs ${t.textMuted}`}>
+                  Таны имэйл (<span className="font-mono-data">{BOOTSTRAPPED_ADMIN_EMAIL}</span>)
+                  үргэлж бүрэн эрхтэй байна. Хэрэв хүсвэл доорх хэсэгт баталгаажсан өөр Google UID
+                  нэмнэ үү.
+                </p>
+
+                <form
+                  onSubmit={(e) => void handleAddAdminSubmit(e)}
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+                >
+                  <input
+                    type="text"
+                    placeholder="Firebase UID"
+                    value={newAdminUid}
+                    onChange={(e) => setNewAdminUid(e.target.value)}
+                    className={`font-mono-data rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                  />
+                  <input
+                    type="email"
+                    placeholder="staff@zyvesque.com"
+                    value={newAdminEmail}
+                    onChange={(e) => setNewAdminEmail(e.target.value)}
+                    className={`rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                  />
+                  <div className="flex gap-2">
+                    <select
+                      value={newAdminRole}
+                      onChange={(e) => setNewAdminRole(e.target.value as 'admin' | 'owner')}
+                      className={`rounded-lg border px-2 py-2 text-xs ${t.input}`}
+                    >
+                      <option value="admin">Админ</option>
+                      <option value="owner">Эзэмшигч</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={busyAction}
+                      className={`flex-1 rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                    >
+                      Нэмэх
+                    </button>
+                  </div>
+                </form>
+
+                <ul className={`divide-y text-xs ${t.divide}`}>
+                  {adminUsers.map((rec) => (
+                    <li key={rec.uid} className="flex items-center justify-between py-3">
+                      <div>
+                        <p className={`font-medium ${t.textPrimary}`}>{rec.email}</p>
+                        <p className={`font-mono-data text-[11px] ${t.textMuted}`}>
+                          {rec.uid} · {rec.role === 'owner' ? 'Эзэмшигч' : 'Админ'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void onRemoveAdminUser(rec.uid)}
+                        className="rounded-md border border-rose-500/35 px-2.5 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                      >
+                        Эрх цуцлах
+                      </button>
+                    </li>
+                  ))}
+                  {adminUsers.length === 0 && (
+                    <li className={`py-4 text-xs ${t.textMuted}`}>
+                      Нэмэлт итгэмжлэгдсэн админ бүртгэгдээгүй байна. Одоогоор зөвхөн{' '}
+                      {BOOTSTRAPPED_ADMIN_EMAIL} хандах эрхтэй.
+                    </li>
+                  )}
+                </ul>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+};

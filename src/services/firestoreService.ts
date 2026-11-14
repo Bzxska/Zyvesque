@@ -1,0 +1,972 @@
+import { signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  deleteField,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { auth, BOOTSTRAPPED_ADMIN_EMAIL, db, googleProvider } from '../firebase';
+import {
+  DEFAULT_SITE_CONTENT,
+  DEFAULT_STORE_CONFIG,
+  SEED_PRODUCTS,
+} from '../data/seedCatalog';
+import type {
+  AdminUserRecord,
+  CartItem,
+  CheckoutFormInput,
+  Order,
+  OrderStatus,
+  Product,
+  PromoCode,
+  SiteContent,
+  StoreCategory,
+  StoreConfig,
+} from '../types/store';
+import {
+  BLUEPRINT_LIMITS,
+  buildDefaultTransferRef,
+  calculateOrderSummary,
+  computeTotalStockFromSizes,
+  generateOrderNumber,
+  resolveStoreSizeCharts,
+  sanitizeCustomSizeChart,
+  sortCatalogProducts,
+  truncateForBlueprint,
+} from '../utils/storeLogic';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export async function signInWithGoogle(): Promise<User> {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function signOutUser(): Promise<void> {
+  await signOut(auth);
+}
+
+export async function checkIsAdmin(user: User | null): Promise<boolean> {
+  if (!user || !user.emailVerified) return false;
+  if (user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+    return true;
+  }
+  const path = `admins/${user.uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'admins', user.uid));
+    return snap.exists();
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+      return false;
+    }
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+function toMillis(val: unknown): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === 'number') return val;
+  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis: () => number }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  return Date.now();
+}
+
+function parseSizeStockMap(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0) return undefined;
+  const out: Record<string, number> = {};
+  for (const [k, v] of entries.slice(0, 10)) {
+    const cleanKey = String(k).trim().slice(0, 16);
+    if (!cleanKey) continue;
+    out[cleanKey] = Math.min(100000, Math.max(0, Math.floor(Number(v) || 0)));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function subscribeProducts(
+  onData: (products: Product[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'products';
+  const q = query(collection(db, path));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      if (snapshot.empty) {
+        onData(sortCatalogProducts(SEED_PRODUCTS));
+        return;
+      }
+      const list: Product[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        const sizes = Array.isArray(data.sizes) ? data.sizes.map(String) : ['M', 'L'];
+        const sizeStock = parseSizeStockMap(data.sizeStock);
+        const totalStock = sizeStock
+          ? computeTotalStockFromSizes(sizeStock, sizes)
+          : Number(data.stock ?? 0);
+        return {
+          id: d.id,
+          name: String(data.name ?? ''),
+          sku: String(data.sku ?? ''),
+          category: data.category as Product['category'],
+          price: Number(data.price ?? 0),
+          description: String(data.description ?? ''),
+          fabricSpec: String(data.fabricSpec ?? ''),
+          motifType: (data.motifType as Product['motifType']) ?? 'spike',
+          garmentType: data.garmentType as Product['garmentType'],
+          sizes,
+          stock: totalStock,
+          sizeStock,
+          featured: Boolean(data.featured ?? false),
+          displayOrder: typeof data.displayOrder === 'number' ? data.displayOrder : undefined,
+          dropTag: data.dropTag
+            ? String(data.dropTag) === 'Цуврал 04'
+              ? 'Анхны Цуглуулга'
+              : String(data.dropTag)
+            : undefined,
+          imageUrl: typeof data.imageUrl === 'string' && data.imageUrl.trim() ? data.imageUrl : undefined,
+          galleryUrls: Array.isArray(data.galleryUrls)
+            ? data.galleryUrls.map(String).filter((u) => u.trim().length > 0).slice(0, 4)
+            : undefined,
+          customSizeChart: sanitizeCustomSizeChart(data.customSizeChart),
+          active: Boolean(data.active ?? true),
+        };
+      });
+      onData(sortCatalogProducts(list));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+function parseSiteContentMap(raw: unknown): Partial<SiteContent> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const rec = raw as Record<string, unknown>;
+  const out: Partial<SiteContent> = {};
+  for (const key of Object.keys(DEFAULT_SITE_CONTENT) as Array<keyof SiteContent>) {
+    const v = rec[key];
+    if (typeof v === 'string') {
+      out[key] = v;
+    }
+  }
+  return out;
+}
+
+function parseCategoriesArray(raw: unknown): StoreCategory[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: StoreCategory[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 40) : '';
+    const label = typeof rec.label === 'string' ? rec.label.trim().slice(0, 60) : '';
+    if (!id || !label || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function parsePromoCodesArray(raw: unknown): PromoCode[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: PromoCode[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const code =
+      typeof rec.code === 'string'
+        ? rec.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32)
+        : '';
+    if (code.length < 2 || seen.has(code)) continue;
+    seen.add(code);
+    const type = rec.type === 'fixed' ? 'fixed' : 'percent';
+    const rawVal = Math.max(0, Math.min(50000000, Math.round(Number(rec.value) || 0)));
+    const value = type === 'percent' ? Math.min(100, rawVal) : rawVal;
+    const minSubtotal =
+      typeof rec.minSubtotal === 'number' && rec.minSubtotal > 0
+        ? Math.min(50000000, Math.round(rec.minSubtotal))
+        : undefined;
+    out.push({
+      code,
+      type,
+      value,
+      ...(minSubtotal !== undefined ? { minSubtotal } : {}),
+      active: Boolean(rec.active ?? true),
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+export function subscribeStoreConfig(
+  onData: (config: StoreConfig) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'storeConfig/main';
+  return onSnapshot(
+    doc(db, 'storeConfig', 'main'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(DEFAULT_STORE_CONFIG);
+        return;
+      }
+      const data = snap.data();
+      onData({
+        bankName: String(data.bankName ?? DEFAULT_STORE_CONFIG.bankName),
+        accountHolder: String(data.accountHolder ?? DEFAULT_STORE_CONFIG.accountHolder),
+        accountNumber: String(data.accountNumber ?? DEFAULT_STORE_CONFIG.accountNumber),
+        transferInstructions: String(
+          data.transferInstructions ?? DEFAULT_STORE_CONFIG.transferInstructions
+        ),
+        currency: String(data.currency ?? DEFAULT_STORE_CONFIG.currency),
+        freeShippingThreshold: Number(
+          data.freeShippingThreshold ?? DEFAULT_STORE_CONFIG.freeShippingThreshold
+        ),
+        flatShippingFee: Number(data.flatShippingFee ?? DEFAULT_STORE_CONFIG.flatShippingFee),
+        categories: parseCategoriesArray(data.categories),
+        promoCodes: parsePromoCodesArray(data.promoCodes) ?? DEFAULT_STORE_CONFIG.promoCodes,
+        sizeCharts: resolveStoreSizeCharts({
+          sizeCharts: data.sizeCharts as StoreConfig['sizeCharts'],
+        }),
+        siteContent: parseSiteContentMap(data.siteContent),
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+function mapOrderDoc(id: string, data: Record<string, unknown>): Order {
+  const rawItems = Array.isArray(data.items) ? data.items : [];
+  return {
+    id,
+    orderNumber: String(data.orderNumber ?? ''),
+    userId: String(data.userId ?? ''),
+    customerName: String(data.customerName ?? ''),
+    customerEmail: String(data.customerEmail ?? ''),
+    customerPhone: String(data.customerPhone ?? ''),
+    shippingAddress: String(data.shippingAddress ?? ''),
+    city: String(data.city ?? ''),
+    postalCode: String(data.postalCode ?? ''),
+    items: rawItems.map((item) => {
+      const rec = item as Record<string, unknown>;
+      return {
+        productId: String(rec.productId ?? ''),
+        sku: String(rec.sku ?? ''),
+        name: String(rec.name ?? ''),
+        category: (rec.category as Product['category']) ?? 'Hoodies',
+        size: String(rec.size ?? 'L'),
+        unitPrice: Number(rec.unitPrice ?? 0),
+        quantity: Number(rec.quantity ?? 1),
+      };
+    }),
+    itemsCount: Number(data.itemsCount ?? 0),
+    subtotal: Number(data.subtotal ?? 0),
+    discountAmount: typeof data.discountAmount === 'number' ? data.discountAmount : undefined,
+    promoCode: typeof data.promoCode === 'string' && data.promoCode ? data.promoCode : undefined,
+    shippingFee: Number(data.shippingFee ?? 0),
+    total: Number(data.total ?? 0),
+    paymentMethod: 'bank_transfer',
+    bankTransferRef: String(data.bankTransferRef ?? ''),
+    senderBankName: String(data.senderBankName ?? ''),
+    senderAccountName: String(data.senderAccountName ?? ''),
+    transferNote: data.transferNote ? String(data.transferNote) : undefined,
+    status: (data.status as OrderStatus) ?? 'pending_verification',
+    stockDeducted: Boolean(data.stockDeducted ?? false),
+    adminNotes: data.adminNotes ? String(data.adminNotes) : undefined,
+    verifiedBy: data.verifiedBy ? String(data.verifiedBy) : undefined,
+    createdAtMs: toMillis(data.createdAt),
+    updatedAtMs: toMillis(data.updatedAt),
+  };
+}
+
+export function subscribeAllOrdersAdmin(
+  onData: (orders: Order[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'orders';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const orders = snapshot.docs.map((d) => mapOrderDoc(d.id, d.data()));
+      onData(orders);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeUserOrders(
+  uid: string,
+  onData: (orders: Order[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'orders';
+  const q = query(collection(db, path), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const orders = snapshot.docs
+        .map((d) => mapOrderDoc(d.id, d.data()))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(orders);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function createBankTransferOrder(params: {
+  user: User;
+  cart: CartItem[];
+  form: CheckoutFormInput;
+  config: StoreConfig;
+}): Promise<Order> {
+  const { user, cart, form, config } = params;
+  const now = Date.now();
+  const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+  const orderNumber = generateOrderNumber(now, suffix);
+  const orderId = `ord_${now}_${suffix.toLowerCase()}`;
+  const path = `orders/${orderId}`;
+
+  const boundedCart = cart.slice(0, BLUEPRINT_LIMITS.maxLineItems);
+  const totals = calculateOrderSummary(boundedCart, config, form.promoCode);
+
+  const itemsPayload = boundedCart.map((item) => ({
+    productId: item.productId,
+    sku: item.sku,
+    name: truncateForBlueprint(item.name, 120),
+    category: item.category,
+    size: truncateForBlueprint(item.size, 16),
+    unitPrice: item.unitPrice,
+    quantity: item.quantity,
+  }));
+
+  const trimmedNote = truncateForBlueprint(form.transferNote, BLUEPRINT_LIMITS.transferNoteMax);
+
+  const firestorePayload: Record<string, unknown> = {
+    orderNumber,
+    userId: user.uid,
+    customerName: truncateForBlueprint(form.customerName, BLUEPRINT_LIMITS.customerNameMax),
+    customerEmail: truncateForBlueprint(form.customerEmail, BLUEPRINT_LIMITS.customerEmailMax),
+    customerPhone: truncateForBlueprint(form.customerPhone, BLUEPRINT_LIMITS.customerPhoneMax),
+    shippingAddress: truncateForBlueprint(form.shippingAddress, BLUEPRINT_LIMITS.shippingAddressMax),
+    city: truncateForBlueprint(form.city, BLUEPRINT_LIMITS.cityMax),
+    postalCode: truncateForBlueprint(form.postalCode.trim() || '00000', BLUEPRINT_LIMITS.postalCodeMax),
+    items: itemsPayload,
+    itemsCount: totals.itemsCount,
+    subtotal: totals.subtotal,
+    shippingFee: totals.shippingFee,
+    total: totals.total,
+    paymentMethod: 'bank_transfer',
+    bankTransferRef: truncateForBlueprint(
+      form.bankTransferRef.trim() || buildDefaultTransferRef(form.customerName, form.customerPhone),
+      BLUEPRINT_LIMITS.bankTransferRefMax
+    ),
+    senderBankName: truncateForBlueprint(form.senderBankName, BLUEPRINT_LIMITS.senderBankNameMax),
+    senderAccountName: truncateForBlueprint(form.senderAccountName, BLUEPRINT_LIMITS.senderAccountNameMax),
+    status: 'pending_verification',
+    stockDeducted: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (totals.appliedPromoCode && totals.discountAmount > 0) {
+    firestorePayload.promoCode = truncateForBlueprint(totals.appliedPromoCode, 32);
+    firestorePayload.discountAmount = totals.discountAmount;
+  }
+
+  if (trimmedNote.length > 0) {
+    firestorePayload.transferNote = trimmedNote;
+  }
+
+  try {
+    await setDoc(doc(db, 'orders', orderId), firestorePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id: orderId,
+    orderNumber,
+    userId: user.uid,
+    customerName: String(firestorePayload.customerName),
+    customerEmail: String(firestorePayload.customerEmail),
+    customerPhone: String(firestorePayload.customerPhone),
+    shippingAddress: String(firestorePayload.shippingAddress),
+    city: String(firestorePayload.city),
+    postalCode: String(firestorePayload.postalCode),
+    items: itemsPayload,
+    itemsCount: totals.itemsCount,
+    subtotal: totals.subtotal,
+    ...(totals.appliedPromoCode && totals.discountAmount > 0
+      ? {
+          promoCode: totals.appliedPromoCode,
+          discountAmount: totals.discountAmount,
+        }
+      : {}),
+    shippingFee: totals.shippingFee,
+    total: totals.total,
+    paymentMethod: 'bank_transfer',
+    bankTransferRef: String(firestorePayload.bankTransferRef),
+    senderBankName: String(firestorePayload.senderBankName),
+    senderAccountName: String(firestorePayload.senderAccountName),
+    transferNote: trimmedNote || undefined,
+    status: 'pending_verification',
+    stockDeducted: false,
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+}
+
+export async function updateOrderStatusAdmin(params: {
+  orderId: string;
+  status: OrderStatus;
+  adminEmail: string;
+  adminNotes?: string;
+}): Promise<{ stockAction: 'deducted' | 'restored' | 'none' }> {
+  const path = `orders/${params.orderId}`;
+  const orderRef = doc(db, 'orders', params.orderId);
+
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const orderSnap = await transaction.get(orderRef);
+      if (!orderSnap.exists()) {
+        throw new Error('Захиалга олдсонгүй.');
+      }
+
+      const orderData = orderSnap.data();
+      const wasDeducted = Boolean(orderData.stockDeducted ?? false);
+      const nextShouldBeDeducted =
+        params.status === 'verified' || params.status === 'shipped';
+
+      const sign = !wasDeducted && nextShouldBeDeducted ? -1 : wasDeducted && !nextShouldBeDeducted ? 1 : 0;
+      const stockAction: 'deducted' | 'restored' | 'none' =
+        sign === -1 ? 'deducted' : sign === 1 ? 'restored' : 'none';
+
+      const productUpdates: Array<{
+        ref: ReturnType<typeof doc>;
+        data: Record<string, unknown>;
+      }> = [];
+
+      if (sign !== 0 && Array.isArray(orderData.items)) {
+        const grouped = new Map<string, Array<{ size: string; qty: number }>>();
+        for (const rawItem of orderData.items) {
+          if (!rawItem || typeof rawItem !== 'object') continue;
+          const rec = rawItem as Record<string, unknown>;
+          const pid = String(rec.productId ?? '').trim();
+          const size = String(rec.size ?? '').trim();
+          const qty = Math.max(0, Math.floor(Number(rec.quantity) || 0));
+          if (!pid || qty <= 0) continue;
+          const list = grouped.get(pid) ?? [];
+          list.push({ size, qty });
+          grouped.set(pid, list);
+        }
+
+        const uniqueProductIds = Array.from(grouped.keys());
+        const productSnaps = await Promise.all(
+          uniqueProductIds.map((pid) => transaction.get(doc(db, 'products', pid)))
+        );
+
+        for (let i = 0; i < uniqueProductIds.length; i++) {
+          const pid = uniqueProductIds[i];
+          const pSnap = productSnaps[i];
+          if (!pSnap.exists()) continue;
+
+          const pData = pSnap.data();
+          const adjustments = grouped.get(pid) ?? [];
+          const rawSizeStock = parseSizeStockMap(pData.sizeStock);
+
+          if (rawSizeStock && Object.keys(rawSizeStock).length > 0) {
+            const nextSizeStock: Record<string, number> = { ...rawSizeStock };
+            for (const { size, qty } of adjustments) {
+              const matchedKey =
+                Object.keys(nextSizeStock).find(
+                  (k) => k.trim().toUpperCase() === size.toUpperCase()
+                ) ?? (size || 'OS');
+              const currQty = nextSizeStock[matchedKey] ?? 0;
+              nextSizeStock[matchedKey] = Math.min(
+                100000,
+                Math.max(0, currQty + sign * qty)
+              );
+            }
+            const nextTotal = Math.min(
+              100000,
+              Object.values(nextSizeStock).reduce((sum, n) => sum + Math.max(0, n), 0)
+            );
+            productUpdates.push({
+              ref: pSnap.ref,
+              data: {
+                sizeStock: nextSizeStock,
+                stock: nextTotal,
+                updatedAt: serverTimestamp(),
+              },
+            });
+          } else {
+            const totalQty = adjustments.reduce((sum, a) => sum + a.qty, 0);
+            const currentStock = Math.max(0, Math.floor(Number(pData.stock ?? 0)));
+            const nextTotal = Math.min(100000, Math.max(0, currentStock + sign * totalQty));
+            productUpdates.push({
+              ref: pSnap.ref,
+              data: {
+                stock: nextTotal,
+                updatedAt: serverTimestamp(),
+              },
+            });
+          }
+        }
+      }
+
+      for (const upd of productUpdates) {
+        transaction.update(upd.ref, upd.data);
+      }
+
+      const orderUpdateData: Record<string, unknown> = {
+        status: params.status,
+        stockDeducted: nextShouldBeDeducted,
+        verifiedBy: truncateForBlueprint(params.adminEmail, 150),
+        updatedAt: serverTimestamp(),
+      };
+      if (params.adminNotes !== undefined) {
+        orderUpdateData.adminNotes = truncateForBlueprint(
+          params.adminNotes,
+          BLUEPRINT_LIMITS.adminNotesMax
+        );
+      }
+      transaction.update(orderRef, orderUpdateData);
+
+      return { stockAction };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+function buildNormalizedSizeStock(product: Product, cleanSizes: string[]): Record<string, number> | undefined {
+  if (!product.sizeStock || Object.keys(product.sizeStock).length === 0) return undefined;
+  const out: Record<string, number> = {};
+  for (const s of cleanSizes.slice(0, 10)) {
+    const raw = product.sizeStock[s] ?? 0;
+    out[s] = Math.min(100000, Math.max(0, Math.floor(Number(raw) || 0)));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function buildBaseProductFields(product: Product): Record<string, unknown> {
+  const cleanSku =
+    truncateForBlueprint(product.sku.toUpperCase().replace(/[^A-Z0-9_-]/g, '-'), 40) || 'ZYV-ITEM';
+  const cleanName = truncateForBlueprint(product.name, 120);
+  const cleanDesc = truncateForBlueprint(product.description, 600);
+  const cleanFabric = truncateForBlueprint(product.fabricSpec, 120);
+  const parsedSizes = product.sizes
+    .map((s) => truncateForBlueprint(s, 16))
+    .filter((s) => s.length > 0)
+    .slice(0, 10);
+  const cleanSizes = parsedSizes.length > 0 ? parsedSizes : ['M', 'L'];
+  const cleanSizeStock = buildNormalizedSizeStock(product, cleanSizes);
+  const totalStock = cleanSizeStock
+    ? computeTotalStockFromSizes(cleanSizeStock, cleanSizes)
+    : Math.min(100000, Math.max(0, Math.floor(Number(product.stock) || 0)));
+
+  const base: Record<string, unknown> = {
+    name: cleanName.length >= 2 ? cleanName : 'Zyvesque Загвар',
+    sku: cleanSku.length >= 2 ? cleanSku : 'ZYV-01',
+    category: truncateForBlueprint(product.category, 40) || 'Hoodies',
+    price: Math.min(50000000, Math.max(0, Number(product.price) || 0)),
+    description: cleanDesc.length >= 5 ? cleanDesc : 'Улирлын Zyvesque тусгай загвар.',
+    fabricSpec: cleanFabric.length >= 2 ? cleanFabric : '450 GSM Хөвөн',
+    motifType: product.motifType,
+    garmentType: product.garmentType,
+    sizes: cleanSizes,
+    stock: totalStock,
+    featured: Boolean(product.featured),
+    active: Boolean(product.active),
+  };
+
+  if (cleanSizeStock) {
+    base.sizeStock = cleanSizeStock;
+  }
+  if (typeof product.displayOrder === 'number' && Number.isFinite(product.displayOrder)) {
+    base.displayOrder = Math.min(10000, Math.max(0, Math.floor(product.displayOrder)));
+  }
+  return base;
+}
+
+function buildCreateProductPayload(product: Product): Record<string, unknown> {
+  const payload = buildBaseProductFields(product);
+  if (product.dropTag?.trim()) {
+    payload.dropTag = truncateForBlueprint(product.dropTag, 40);
+  }
+  if (product.imageUrl?.trim()) {
+    payload.imageUrl = truncateForBlueprint(product.imageUrl, 450000);
+  }
+  const cleanGallery = (product.galleryUrls ?? [])
+    .map((u) => truncateForBlueprint(u, 450000))
+    .filter((u) => u.length > 0)
+    .slice(0, 4);
+  if (cleanGallery.length > 0) {
+    payload.galleryUrls = cleanGallery;
+  }
+  const cleanChart = sanitizeCustomSizeChart(product.customSizeChart);
+  if (cleanChart) {
+    payload.customSizeChart = cleanChart;
+  }
+  payload.createdAt = serverTimestamp();
+  payload.updatedAt = serverTimestamp();
+  return payload;
+}
+
+function buildUpdateProductPayload(
+  product: Product,
+  needsCreatedAt: boolean
+): Record<string, unknown> {
+  const payload = buildBaseProductFields(product);
+  if (!payload.sizeStock) {
+    payload.sizeStock = deleteField();
+  }
+  if (payload.displayOrder === undefined) {
+    payload.displayOrder = deleteField();
+  }
+  if (product.dropTag?.trim()) {
+    payload.dropTag = truncateForBlueprint(product.dropTag, 40);
+  } else {
+    payload.dropTag = deleteField();
+  }
+  if (product.imageUrl?.trim()) {
+    payload.imageUrl = truncateForBlueprint(product.imageUrl, 450000);
+  } else {
+    payload.imageUrl = deleteField();
+  }
+  const cleanGallery = (product.galleryUrls ?? [])
+    .map((u) => truncateForBlueprint(u, 450000))
+    .filter((u) => u.length > 0)
+    .slice(0, 4);
+  if (cleanGallery.length > 0) {
+    payload.galleryUrls = cleanGallery;
+  } else {
+    payload.galleryUrls = deleteField();
+  }
+  const cleanChart = sanitizeCustomSizeChart(product.customSizeChart);
+  if (cleanChart) {
+    payload.customSizeChart = cleanChart;
+  } else {
+    payload.customSizeChart = deleteField();
+  }
+  if (needsCreatedAt) {
+    payload.createdAt = serverTimestamp();
+  }
+  payload.updatedAt = serverTimestamp();
+  return payload;
+}
+
+export async function upsertProductAdmin(product: Product, isNew: boolean): Promise<void> {
+  const cleanId = product.id.replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase();
+  const path = `products/${cleanId}`;
+  const ref = doc(db, 'products', cleanId);
+
+  try {
+    if (isNew) {
+      await setDoc(ref, buildCreateProductPayload(product));
+      return;
+    }
+
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const needsCreatedAt = !existingSnap.data()?.createdAt;
+      await updateDoc(ref, buildUpdateProductPayload(product, needsCreatedAt));
+      return;
+    }
+
+    const existingCatalog = await getDocs(query(collection(db, 'products'), limit(1)));
+    if (existingCatalog.empty) {
+      const batch = writeBatch(db);
+      let includedTarget = false;
+      for (const seed of SEED_PRODUCTS) {
+        const target = seed.id === cleanId ? { ...product, id: cleanId } : seed;
+        if (seed.id === cleanId) includedTarget = true;
+        batch.set(doc(db, 'products', target.id), buildCreateProductPayload(target));
+      }
+      if (!includedTarget) {
+        batch.set(ref, buildCreateProductPayload({ ...product, id: cleanId }));
+      }
+      await batch.commit();
+      return;
+    }
+
+    await setDoc(ref, buildCreateProductPayload({ ...product, id: cleanId }));
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function seedCatalogToFirestore(): Promise<void> {
+  const path = 'products';
+  try {
+    const batch = writeBatch(db);
+    for (const product of SEED_PRODUCTS) {
+      const ref = doc(db, 'products', product.id);
+      batch.set(ref, buildCreateProductPayload(product));
+    }
+    batch.set(doc(db, 'storeConfig', 'main'), {
+      ...DEFAULT_STORE_CONFIG,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateStoreConfigAdmin(config: StoreConfig): Promise<void> {
+  const path = 'storeConfig/main';
+  const payload: Record<string, unknown> = {
+    bankName: truncateForBlueprint(config.bankName, 100),
+    accountHolder: truncateForBlueprint(config.accountHolder, 120),
+    accountNumber: truncateForBlueprint(config.accountNumber, 64),
+    transferInstructions: truncateForBlueprint(config.transferInstructions, 400),
+    currency: truncateForBlueprint(config.currency, 8),
+    freeShippingThreshold: Math.max(0, Number(config.freeShippingThreshold)),
+    flatShippingFee: Math.max(0, Number(config.flatShippingFee)),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (Array.isArray(config.categories)) {
+    const seen = new Set<string>();
+    const cleanCategories: StoreCategory[] = [];
+    for (const item of config.categories) {
+      const id = truncateForBlueprint(item.id, 40);
+      const label = truncateForBlueprint(item.label, 60);
+      if (!id || !label || seen.has(id)) continue;
+      seen.add(id);
+      cleanCategories.push({ id, label });
+      if (cleanCategories.length >= 20) break;
+    }
+    payload.categories = cleanCategories;
+  }
+
+  if (Array.isArray(config.promoCodes)) {
+    const seenCodes = new Set<string>();
+    const cleanPromos: PromoCode[] = [];
+    for (const item of config.promoCodes) {
+      const code = item.code
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '')
+        .slice(0, 32);
+      if (code.length < 2 || seenCodes.has(code)) continue;
+      seenCodes.add(code);
+      const type = item.type === 'fixed' ? 'fixed' : 'percent';
+      const rawVal = Math.max(0, Math.min(50000000, Math.round(Number(item.value) || 0)));
+      const value = type === 'percent' ? Math.min(100, rawVal) : rawVal;
+      const minSub =
+        typeof item.minSubtotal === 'number' && item.minSubtotal > 0
+          ? Math.min(50000000, Math.round(item.minSubtotal))
+          : undefined;
+      cleanPromos.push({
+        code,
+        type,
+        value,
+        ...(minSub !== undefined ? { minSubtotal: minSub } : {}),
+        active: Boolean(item.active),
+      });
+      if (cleanPromos.length >= 20) break;
+    }
+    payload.promoCodes = cleanPromos;
+  }
+
+  if (config.sizeCharts) {
+    payload.sizeCharts = resolveStoreSizeCharts({ sizeCharts: config.sizeCharts });
+  }
+
+  if (config.siteContent) {
+    const cleanContent: Record<string, string> = {};
+    for (const key of Object.keys(DEFAULT_SITE_CONTENT) as Array<keyof SiteContent>) {
+      const raw = config.siteContent[key];
+      if (typeof raw === 'string' && raw.trim().length > 0) {
+        cleanContent[key] = truncateForBlueprint(raw, 400);
+      }
+    }
+    payload.siteContent = cleanContent;
+  }
+
+  try {
+    await setDoc(doc(db, 'storeConfig', 'main'), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteOrderAdmin(orderId: string): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await deleteDoc(doc(db, 'orders', orderId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteProductAdmin(productId: string): Promise<void> {
+  const path = `products/${productId}`;
+  try {
+    const existingCatalog = await getDocs(query(collection(db, 'products'), limit(1)));
+    if (existingCatalog.empty) {
+      const batch = writeBatch(db);
+      for (const seed of SEED_PRODUCTS) {
+        if (seed.id !== productId) {
+          batch.set(doc(db, 'products', seed.id), buildCreateProductPayload(seed));
+        }
+      }
+      await batch.commit();
+      return;
+    }
+    await deleteDoc(doc(db, 'products', productId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeAdminsAdmin(
+  onData: (admins: AdminUserRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'admins';
+  return onSnapshot(
+    collection(db, path),
+    (snapshot) => {
+      const list: AdminUserRecord[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          uid: d.id,
+          email: String(data.email ?? ''),
+          role: data.role === 'owner' ? 'owner' : 'admin',
+          addedAtMs: toMillis(data.addedAt),
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function addAdminUserAdmin(
+  uid: string,
+  email: string,
+  role: 'admin' | 'owner' = 'admin'
+): Promise<void> {
+  const cleanUid = uid.trim();
+  const path = `admins/${cleanUid}`;
+  try {
+    await setDoc(doc(db, 'admins', cleanUid), {
+      email: truncateForBlueprint(email, 150),
+      role,
+      addedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removeAdminUserAdmin(uid: string): Promise<void> {
+  const path = `admins/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'admins', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

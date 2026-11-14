@@ -1,0 +1,406 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Streetwear garment or accessory available in the Zyvesque storefront.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Display name of the garment."
+        },
+        "sku": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[A-Z0-9_-]+$",
+          "description": "Unique product SKU code."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Garment category identifier."
+        },
+        "price": {
+          "type": "number",
+          "description": "Unit price in MNT."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 600,
+          "description": "Editorial garment description."
+        },
+        "fabricSpec": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Fabric GSM and construction specification."
+        },
+        "motifType": {
+          "type": "string",
+          "enum": ["spike", "chain", "fluid", "reticle", "orb", "crest"],
+          "description": "Vector chrome emblem motif rendered on garment."
+        },
+        "garmentType": {
+          "type": "string",
+          "enum": ["hoodie", "tee", "jacket", "cargo", "cap", "beanie"],
+          "description": "Silhouette renderer type."
+        },
+        "sizes": {
+          "type": "array",
+          "description": "Available sizes (bounded to max 10)."
+        },
+        "stock": {
+          "type": "number",
+          "description": "Remaining total inventory units."
+        },
+        "sizeStock": {
+          "type": "object",
+          "description": "Remaining inventory units broken down by garment size."
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether the product is pinned to the Featured section."
+        },
+        "displayOrder": {
+          "type": "number",
+          "description": "Sort index for storefront display order."
+        },
+        "dropTag": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Drop collection label."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "Primary garment photo URL or compressed data URI."
+        },
+        "galleryUrls": {
+          "type": "array",
+          "description": "Additional garment photo URLs or data URIs (max 4)."
+        },
+        "customSizeChart": {
+          "type": "object",
+          "description": "Optional per-product custom size chart measurements and height/weight ranges overriding category defaults."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the product is live on the storefront."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "name",
+        "sku",
+        "category",
+        "price",
+        "description",
+        "fabricSpec",
+        "motifType",
+        "garmentType",
+        "sizes",
+        "stock",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer streetwear order paid via bank transfer.",
+      "type": "object",
+      "properties": {
+        "orderNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9-]+$",
+          "description": "Human-readable order code."
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Authenticated customer UID."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Customer full name."
+        },
+        "customerEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 150,
+          "description": "Customer email address."
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 40,
+          "description": "Customer contact phone."
+        },
+        "shippingAddress": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 300,
+          "description": "Street shipping address."
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Shipping city."
+        },
+        "postalCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "description": "Shipping postal code."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of ordered line items (max 15)."
+        },
+        "itemsCount": {
+          "type": "number",
+          "description": "Total unit quantity across items."
+        },
+        "subtotal": {
+          "type": "number",
+          "description": "Order subtotal before discounts and shipping."
+        },
+        "discountAmount": {
+          "type": "number",
+          "description": "Promo code discount applied in MNT."
+        },
+        "promoCode": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Applied promotional discount code."
+        },
+        "shippingFee": {
+          "type": "number",
+          "description": "Shipping fee in MNT."
+        },
+        "total": {
+          "type": "number",
+          "description": "Total payable via bank transfer in MNT."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["bank_transfer"],
+          "description": "Payment method identifier."
+        },
+        "bankTransferRef": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80,
+          "description": "Customer-submitted wire or bank transfer reference code."
+        },
+        "senderBankName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Originating bank institution name."
+        },
+        "senderAccountName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Account holder name on transfer."
+        },
+        "transferNote": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional customer memo."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending_verification", "verified", "shipped", "cancelled"],
+          "description": "Bank transfer verification and fulfillment status."
+        },
+        "stockDeducted": {
+          "type": "boolean",
+          "description": "Whether product inventory has been atomically deducted for this order."
+        },
+        "adminNotes": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Admin reconciliation notes."
+        },
+        "verifiedBy": {
+          "type": "string",
+          "maxLength": 150,
+          "description": "Email of admin who verified the transfer."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "orderNumber",
+        "userId",
+        "customerName",
+        "customerEmail",
+        "customerPhone",
+        "shippingAddress",
+        "city",
+        "postalCode",
+        "items",
+        "itemsCount",
+        "subtotal",
+        "shippingFee",
+        "total",
+        "paymentMethod",
+        "bankTransferRef",
+        "senderBankName",
+        "senderAccountName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreConfig": {
+      "title": "StoreConfig",
+      "description": "Storefront receiving bank transfer account details and shipping thresholds.",
+      "type": "object",
+      "properties": {
+        "bankName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Receiving bank name."
+        },
+        "accountHolder": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Beneficiary account name."
+        },
+        "accountNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "description": "Receiving IBAN or account number."
+        },
+        "transferInstructions": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 400,
+          "description": "Customer wire instructions."
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 8,
+          "description": "Store currency code."
+        },
+        "freeShippingThreshold": {
+          "type": "number",
+          "description": "Order subtotal for complimentary shipping."
+        },
+        "flatShippingFee": {
+          "type": "number",
+          "description": "Standard shipping fee below threshold."
+        },
+        "categories": {
+          "type": "array",
+          "description": "Configurable collection categories (max 20)."
+        },
+        "promoCodes": {
+          "type": "array",
+          "description": "Configurable discount promo codes (max 20)."
+        },
+        "sizeCharts": {
+          "type": "object",
+          "description": "Editable sizing chart measurements for tops, tees, bottoms, and accessories."
+        },
+        "siteContent": {
+          "type": "object",
+          "description": "Editable storefront text overrides keyed by UI field."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "bankName",
+        "accountHolder",
+        "accountNumber",
+        "transferInstructions",
+        "currency",
+        "freeShippingThreshold",
+        "flatShippingFee",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized store administrator record.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 150,
+          "description": "Admin email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "owner"],
+          "description": "Admin privilege tier."
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin was added."
+        }
+      },
+      "required": ["email", "role", "addedAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Publicly browsable streetwear catalog; admin-only writes."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Bank transfer customer orders; owner and admin read, customer create with pending_verification, admin verification and fulfillment updates."
+    },
+    "/storeConfig/{configId}": {
+      "schema": { "$ref": "#/entities/StoreConfig" },
+      "description": "Receiving bank transfer instructions and shipping thresholds; public read, admin-only write."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized admin UIDs."
+    }
+  }
+}

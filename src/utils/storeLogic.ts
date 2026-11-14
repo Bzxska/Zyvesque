@@ -1,0 +1,1559 @@
+import {
+  DEFAULT_SITE_CONTENT,
+  DEFAULT_STORE_CATEGORIES,
+  DEFAULT_STORE_SIZE_CHARTS,
+} from '../data/seedCatalog';
+import type {
+  BottomSizeRow,
+  CartItem,
+  CheckoutFieldErrors,
+  CheckoutFormInput,
+  Order,
+  OrderStatus,
+  Product,
+  ProductCategory,
+  ProductCustomSizeChart,
+  PromoCode,
+  SalesMetrics,
+  SiteContent,
+  StoreCategory,
+  StoreConfig,
+  StoreSizeCharts,
+  TopProductStat,
+  TopSizeRow,
+} from '../types/store';
+
+export type { BottomSizeRow, ProductCustomSizeChart, TopSizeRow };
+
+const LEGACY_SITE_CONTENT_DEFAULTS: Partial<Record<keyof SiteContent, string>> = {
+  heroSeasonTag: 'ЦУВРАЛ 04 · 2026 ОНЫ УЛИРАЛ',
+  heroTitlePrefix: 'Хар Обсидиан ба',
+  heroTitleHighlight: 'Сансрын Хром',
+  heroTitleScript: 'Шөнийн Цуврал',
+  heroSubtitle:
+    'Тусгайлан сүлжсэн 520 GSM зузаан хөвөн даавуу, 3 давхар хамгаалалтын гадуур хувцас болон шингэн хром бэлгэдэл. Шууд банкны шилжүүлгээр захиалж, бодит цагийн системээр баталгаажуулалт хийнэ.',
+  heroPrimaryCta: 'ЦУГЛУУЛГА ҮЗЭХ',
+  heroTrust1: 'Хязгаарлагдмал тоо',
+  heroTrust2: 'Банкны шилжүүлгээр төлөх',
+  heroTrust3: 'Дэлхий даяар DHL хүргэлт',
+  heroRightLabel: 'АРХИВ #04',
+  heroShowcaseFooter: '365 / ЦУВРАЛ 04',
+  heroRightTag: 'ЦУВРАЛ 04',
+  heroRightNote: 'Цөөн тоогоор урласан зургаан техник загвар.',
+  spec1Label: 'ДААВУУНЫ ЖИН',
+  spec1Value: '520 GSM',
+  spec2Label: 'ТӨЛБӨРИЙН НӨХЦӨЛ',
+  spec2Value: 'Банкны шилжүүлэг',
+  spec3Label: 'БАТАЛГААЖУУЛАЛТ',
+  spec3Value: '24 цагийн дотор',
+  featuredKicker: '01. ZYVESQUE ЦУВРАЛ 04',
+  collectionKicker: 'БҮРЭН КАТАЛОГ · ЦУВРАЛ 04',
+  cartEmptyBody: 'Банкны шилжүүлгээр захиалахын тулд Цуврал 04-ийн загваруудаас нэмнэ үү.',
+};
+
+export function mergeSiteContent(partial?: Partial<SiteContent> | null): SiteContent {
+  if (!partial) return DEFAULT_SITE_CONTENT;
+  const merged: SiteContent = { ...DEFAULT_SITE_CONTENT };
+  for (const key of Object.keys(DEFAULT_SITE_CONTENT) as Array<keyof SiteContent>) {
+    const val = partial[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      if (LEGACY_SITE_CONTENT_DEFAULTS[key] && val.trim() === LEGACY_SITE_CONTENT_DEFAULTS[key]) {
+        continue;
+      }
+      merged[key] = val;
+    }
+  }
+  return merged;
+}
+
+export const BLUEPRINT_LIMITS = {
+  customerNameMax: 100,
+  customerEmailMax: 150,
+  customerPhoneMax: 40,
+  shippingAddressMax: 300,
+  cityMax: 80,
+  postalCodeMax: 24,
+  bankTransferRefMax: 80,
+  senderBankNameMax: 100,
+  senderAccountNameMax: 100,
+  transferNoteMax: 300,
+  adminNotesMax: 300,
+  maxLineItems: 15,
+} as const;
+
+export const CATEGORY_LABELS: Record<ProductCategory, string> = {
+  Outerwear: 'Гадуур хувцас',
+  Hoodies: 'Хүүди',
+  Tees: 'Футболк',
+  Bottoms: 'Өмд',
+  Accessories: 'Аксессуар',
+};
+
+export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  pending_verification: 'Шалгагдаж байна',
+  verified: 'Баталгаажсан',
+  shipped: 'Илгээгдсэн',
+  cancelled: 'Цуцлагдсан',
+};
+
+export function resolveStoreCategories(
+  config?: Pick<StoreConfig, 'categories' | 'siteContent'> | null
+): StoreCategory[] {
+  if (config && Array.isArray(config.categories)) {
+    const seen = new Set<string>();
+    const out: StoreCategory[] = [];
+    for (const item of config.categories) {
+      const id = String(item?.id ?? '').trim().slice(0, 40);
+      const label = String(item?.label ?? '').trim().slice(0, 60);
+      if (!id || !label || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, label });
+      if (out.length >= 20) break;
+    }
+    return out;
+  }
+
+  const content = mergeSiteContent(config?.siteContent);
+  return DEFAULT_STORE_CATEGORIES.map((cat) => ({
+    id: cat.id,
+    label: getCategoryLabel(cat.id, content),
+  }));
+}
+
+export function generateCategoryId(label: string, existingIds: Iterable<string>): string {
+  const used = new Set(Array.from(existingIds, (id) => id.toLowerCase()));
+  const ascii = label
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28);
+  const base = ascii.length >= 2 ? ascii : 'Cat';
+  let candidate = base;
+  let counter = 2;
+  while (used.has(candidate.toLowerCase())) {
+    candidate = `${base}-${counter}`;
+    counter += 1;
+  }
+  return candidate.slice(0, 40);
+}
+
+export function getCategoryLabel(
+  category: ProductCategory,
+  content?: SiteContent,
+  categories?: StoreCategory[]
+): string {
+  const custom = categories?.find((c) => c.id === category);
+  if (custom && custom.label.trim()) return custom.label;
+
+  if (content) {
+    switch (category) {
+      case 'Outerwear':
+        return content.categoryOuterwearLabel;
+      case 'Hoodies':
+        return content.categoryHoodiesLabel;
+      case 'Tees':
+        return content.categoryTeesLabel;
+      case 'Bottoms':
+        return content.categoryBottomsLabel;
+      case 'Accessories':
+        return content.categoryAccessoriesLabel;
+    }
+  }
+  return CATEGORY_LABELS[category] ?? category;
+}
+
+export function getOrderStatusLabel(status: OrderStatus, content?: SiteContent): string {
+  if (!content) return ORDER_STATUS_LABELS[status];
+  switch (status) {
+    case 'pending_verification':
+      return content.statusPendingLabel;
+    case 'verified':
+      return content.statusVerifiedLabel;
+    case 'shipped':
+      return content.statusShippedLabel;
+    case 'cancelled':
+      return content.statusCancelledLabel;
+  }
+}
+
+export function calculateSubtotal(items: CartItem[]): number {
+  const sum = items.reduce((acc, item) => {
+    const qty = Math.max(0, Math.floor(item.quantity));
+    const price = Math.max(0, item.unitPrice);
+    return acc + qty * price;
+  }, 0);
+  return Math.round(sum * 100) / 100;
+}
+
+export function calculateShipping(
+  subtotal: number,
+  config: Pick<StoreConfig, 'freeShippingThreshold' | 'flatShippingFee'>
+): number {
+  if (subtotal <= 0) return 0;
+  if (subtotal >= config.freeShippingThreshold) return 0;
+  return Math.max(0, Math.round(config.flatShippingFee * 100) / 100);
+}
+
+export function validatePromoCode(
+  codeInput: string,
+  subtotal: number,
+  promoCodes?: PromoCode[]
+): {
+  valid: boolean;
+  promo?: PromoCode;
+  discountAmount: number;
+  error?: string;
+} {
+  const normalized = codeInput.trim().toUpperCase();
+  if (!normalized) {
+    return { valid: false, discountAmount: 0, error: 'Промо код оруулна уу.' };
+  }
+  const found = (promoCodes ?? []).find((p) => p.code.trim().toUpperCase() === normalized);
+  if (!found || !found.active) {
+    return { valid: false, discountAmount: 0, error: 'Идэвхтэй промо код олдсонгүй.' };
+  }
+  const minSub = Math.max(0, Number(found.minSubtotal ?? 0));
+  if (subtotal < minSub) {
+    return {
+      valid: false,
+      discountAmount: 0,
+      error: `Энэ код ${formatCurrency(minSub)}-с дээш худалдан авалтад үйлчилнэ.`,
+    };
+  }
+  let discountAmount = 0;
+  if (found.type === 'percent') {
+    const pct = Math.min(100, Math.max(0, Number(found.value) || 0));
+    discountAmount = Math.round((subtotal * pct) / 100);
+  } else {
+    discountAmount = Math.min(subtotal, Math.max(0, Math.round(Number(found.value) || 0)));
+  }
+  return {
+    valid: true,
+    promo: found,
+    discountAmount,
+  };
+}
+
+export function calculateOrderTotals(
+  items: CartItem[],
+  config: Pick<StoreConfig, 'freeShippingThreshold' | 'flatShippingFee'>
+): { itemsCount: number; subtotal: number; shippingFee: number; total: number } {
+  const itemsCount = items.reduce((acc, item) => acc + Math.max(0, Math.floor(item.quantity)), 0);
+  const subtotal = calculateSubtotal(items);
+  const shippingFee = calculateShipping(subtotal, config);
+  const total = Math.round((subtotal + shippingFee) * 100) / 100;
+  return { itemsCount, subtotal, shippingFee, total };
+}
+
+export function calculateOrderSummary(
+  items: CartItem[],
+  config: Pick<StoreConfig, 'freeShippingThreshold' | 'flatShippingFee' | 'promoCodes'>,
+  promoCodeInput?: string
+): {
+  itemsCount: number;
+  subtotal: number;
+  discountAmount: number;
+  appliedPromoCode?: string;
+  promoError?: string;
+  shippingFee: number;
+  total: number;
+} {
+  const itemsCount = items.reduce((acc, item) => acc + Math.max(0, Math.floor(item.quantity)), 0);
+  const subtotal = calculateSubtotal(items);
+
+  let discountAmount = 0;
+  let appliedPromoCode: string | undefined;
+  let promoError: string | undefined;
+
+  if (promoCodeInput && promoCodeInput.trim().length > 0) {
+    const check = validatePromoCode(promoCodeInput, subtotal, config.promoCodes);
+    if (check.valid && check.promo) {
+      discountAmount = check.discountAmount;
+      appliedPromoCode = check.promo.code;
+    } else {
+      promoError = check.error;
+    }
+  }
+
+  const discountedSubtotal = Math.max(0, Math.round((subtotal - discountAmount) * 100) / 100);
+  const shippingFee = calculateShipping(discountedSubtotal, config);
+  const total = Math.round((discountedSubtotal + shippingFee) * 100) / 100;
+  return {
+    itemsCount,
+    subtotal,
+    discountAmount,
+    appliedPromoCode,
+    promoError,
+    shippingFee,
+    total,
+  };
+}
+
+export function truncateForBlueprint(value: string, maxLen: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  return trimmed.slice(0, maxLen);
+}
+
+export function buildDefaultTransferRef(customerName: string, customerPhone: string): string {
+  const combined = `${customerName.trim()} ${customerPhone.trim()}`.trim();
+  const safe = combined.length >= 3 ? combined : 'BANK-TRANSFER';
+  return truncateForBlueprint(safe, BLUEPRINT_LIMITS.bankTransferRefMax);
+}
+
+export function validateCheckoutForm(
+  input: CheckoutFormInput,
+  options?: { requireTransferIdentity?: boolean }
+): {
+  valid: boolean;
+  errors: CheckoutFieldErrors;
+} {
+  const errors: CheckoutFieldErrors = {};
+
+  const name = input.customerName.trim();
+  if (name.length < 2) errors.customerName = 'Хүлээн авагчийн бүтэн нэр оруулна уу (багадаа 2 тэмдэгт).';
+  else if (name.length > BLUEPRINT_LIMITS.customerNameMax) errors.customerName = 'Нэр 100 тэмдэгтээс хэтэрч болохгүй.';
+
+  const email = input.customerEmail.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.customerEmail = 'Хүчинтэй имэйл хаяг оруулна уу.';
+  else if (email.length > BLUEPRINT_LIMITS.customerEmailMax) errors.customerEmail = 'Имэйл 150 тэмдэгтээс хэтэрч болохгүй.';
+
+  const phone = input.customerPhone.trim();
+  if (phone.length < 5) errors.customerPhone = 'Холбоо барих утасны дугаар оруулна уу (багадаа 5 орон).';
+  else if (phone.length > BLUEPRINT_LIMITS.customerPhoneMax) errors.customerPhone = 'Утас 40 тэмдэгтээс хэтэрч болохгүй.';
+
+  const addr = input.shippingAddress.trim();
+  if (addr.length < 5) errors.shippingAddress = 'Хүргэлтийн дэлгэрэнгүй хаяг оруулна уу.';
+  else if (addr.length > BLUEPRINT_LIMITS.shippingAddressMax) errors.shippingAddress = 'Хаяг 300 тэмдэгтээс хэтэрч болохгүй.';
+
+  const city = input.city.trim();
+  if (city.length < 2) errors.city = 'Хот эсвэл аймаг оруулна уу.';
+  else if (city.length > BLUEPRINT_LIMITS.cityMax) errors.city = 'Хотын нэр 80 тэмдэгтээс хэтэрч болохгүй.';
+
+  const postal = input.postalCode.trim();
+  if (postal.length > BLUEPRINT_LIMITS.postalCodeMax) {
+    errors.postalCode = 'Шуудангийн код 24 тэмдэгтээс хэтэрч болохгүй.';
+  }
+
+  const ref = input.bankTransferRef.trim();
+  if (ref.length > BLUEPRINT_LIMITS.bankTransferRefMax) {
+    errors.bankTransferRef = 'Гүйлгээний утга 80 тэмдэгтээс хэтэрч болохгүй.';
+  } else if (options?.requireTransferIdentity && ref.length > 0) {
+    const hasNameChars = /[A-Za-zА-Яа-яӨөҮүЁё]{2,}/.test(ref);
+    const digitCount = ref.replace(/\D/g, '').length;
+    if (!hasNameChars || digitCount < 6) {
+      errors.bankTransferRef =
+        'Гүйлгээний утга дээр өөрийн НЭР болон УТАСНЫ ДУГААР-ыг хамтад нь бичнэ үү (жишээ нь: Бат-Эрдэнэ 99112233).';
+    }
+  }
+
+  const bank = input.senderBankName.trim();
+  if (bank.length < 2) errors.senderBankName = 'Шилжүүлсэн банкны нэрийг оруулна уу.';
+  else if (bank.length > BLUEPRINT_LIMITS.senderBankNameMax) errors.senderBankName = 'Банкны нэр 100 тэмдэгтээс хэтэрч болохгүй.';
+
+  const acct = input.senderAccountName.trim();
+  if (acct.length < 2) errors.senderAccountName = 'Шилжүүлэгчийн дансны эзэмшигчийн нэр оруулна уу.';
+  else if (acct.length > BLUEPRINT_LIMITS.senderAccountNameMax) errors.senderAccountName = 'Дансны нэр 100 тэмдэгтээс хэтэрч болохгүй.';
+
+  if (input.transferNote.trim().length > BLUEPRINT_LIMITS.transferNoteMax) {
+    errors.transferNote = 'Тэмдэглэл 300 тэмдэгтээс хэтэрч болохгүй.';
+  }
+
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+  };
+}
+
+export function generateOrderNumber(timestampMs: number, suffix: string): string {
+  const d = new Date(timestampMs);
+  const yy = String(d.getUTCFullYear()).slice(-2);
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const cleanSuffix = suffix.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 4) || '0001';
+  return `ZYV-${yy}${mm}${dd}-${cleanSuffix}`;
+}
+
+export function computeSalesMetrics(orders: Order[], categories?: StoreCategory[]): SalesMetrics {
+  const baseCats: ProductCategory[] =
+    categories && categories.length > 0
+      ? categories.map((c) => c.id)
+      : ['Outerwear', 'Hoodies', 'Tees', 'Bottoms', 'Accessories'];
+  const catOrder: ProductCategory[] = [...baseCats];
+  const catMap = new Map<ProductCategory, { revenue: number; units: number }>();
+  for (const cat of baseCats) {
+    catMap.set(cat, { revenue: 0, units: 0 });
+  }
+
+  let grossRevenue = 0;
+  let verifiedRevenue = 0;
+  let pendingRevenue = 0;
+  let pendingCount = 0;
+  let verifiedCount = 0;
+  let shippedCount = 0;
+  let cancelledCount = 0;
+
+  for (const order of orders) {
+    if (order.status === 'cancelled') {
+      cancelledCount += 1;
+      continue;
+    }
+
+    grossRevenue += order.total;
+
+    if (order.status === 'pending_verification') {
+      pendingCount += 1;
+      pendingRevenue += order.total;
+    } else if (order.status === 'verified') {
+      verifiedCount += 1;
+      verifiedRevenue += order.total;
+    } else if (order.status === 'shipped') {
+      shippedCount += 1;
+      verifiedRevenue += order.total;
+    }
+
+    for (const item of order.items) {
+      let entry = catMap.get(item.category);
+      if (!entry) {
+        entry = { revenue: 0, units: 0 };
+        catMap.set(item.category, entry);
+        catOrder.push(item.category);
+      }
+      entry.revenue += item.unitPrice * item.quantity;
+      entry.units += item.quantity;
+    }
+  }
+
+  const activeOrders = orders.length - cancelledCount;
+  const averageOrderValue = activeOrders > 0 ? Math.round((grossRevenue / activeOrders) * 100) / 100 : 0;
+
+  return {
+    totalOrders: orders.length,
+    grossRevenue: Math.round(grossRevenue * 100) / 100,
+    verifiedRevenue: Math.round(verifiedRevenue * 100) / 100,
+    pendingRevenue: Math.round(pendingRevenue * 100) / 100,
+    pendingCount,
+    verifiedCount,
+    shippedCount,
+    cancelledCount,
+    averageOrderValue,
+    categoryBreakdown: catOrder.map((category) => {
+      const entry = catMap.get(category) ?? { revenue: 0, units: 0 };
+      return {
+        category,
+        revenue: Math.round(entry.revenue * 100) / 100,
+        units: entry.units,
+      };
+    }),
+  };
+}
+
+export function normalizePhoneDigits(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('976') && digits.length >= 11) {
+    return digits.slice(3);
+  }
+  return digits;
+}
+
+export function matchesOrderPhone(customerPhone: string, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (customerPhone.toLowerCase().includes(q)) return true;
+
+  const rawQueryDigits = q.replace(/\D/g, '');
+  if (rawQueryDigits.length === 0) return false;
+
+  const localQueryDigits = normalizePhoneDigits(q);
+  const rawOrderDigits = customerPhone.replace(/\D/g, '');
+  const localOrderDigits = normalizePhoneDigits(customerPhone);
+  return (
+    rawOrderDigits.includes(rawQueryDigits) ||
+    (localQueryDigits.length > 0 && localOrderDigits.includes(localQueryDigits))
+  );
+}
+
+export function matchesOrderLookup(
+  order: Pick<Order, 'orderNumber' | 'customerName' | 'customerEmail' | 'customerPhone' | 'bankTransferRef' | 'senderBankName'>,
+  query: string
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+
+  if (
+    matchesOrderPhone(order.customerPhone, q) ||
+    order.orderNumber.toLowerCase().includes(q) ||
+    order.customerName.toLowerCase().includes(q) ||
+    order.customerEmail.toLowerCase().includes(q) ||
+    order.bankTransferRef.toLowerCase().includes(q) ||
+    order.senderBankName.toLowerCase().includes(q)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function filterOrders(
+  orders: Order[],
+  criteria: { status: 'all' | OrderStatus; query: string }
+): Order[] {
+  return orders.filter((order) => {
+    if (criteria.status !== 'all' && order.status !== criteria.status) {
+      return false;
+    }
+    return matchesOrderLookup(order, criteria.query);
+  });
+}
+
+export function filterProducts(
+  products: Product[],
+  criteria: { category: 'All' | ProductCategory; query: string; includeInactive?: boolean }
+): Product[] {
+  const q = criteria.query.trim().toLowerCase();
+  return products.filter((product) => {
+    if (!criteria.includeInactive && !product.active) return false;
+    if (criteria.category !== 'All' && product.category !== criteria.category) return false;
+    if (!q) return true;
+    return (
+      product.name.toLowerCase().includes(q) ||
+      product.sku.toLowerCase().includes(q) ||
+      product.category.toLowerCase().includes(q) ||
+      product.fabricSpec.toLowerCase().includes(q)
+    );
+  });
+}
+
+export function formatCurrency(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  return `${new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(safe)}₮`;
+}
+
+export function computeTopProducts(orders: Order[], limit = 5): TopProductStat[] {
+  const map = new Map<string, TopProductStat>();
+  for (const order of orders) {
+    if (order.status === 'cancelled') continue;
+    for (const item of order.items) {
+      const existing = map.get(item.sku);
+      const lineRev = item.unitPrice * item.quantity;
+      if (existing) {
+        existing.units += item.quantity;
+        existing.revenue = Math.round((existing.revenue + lineRev) * 100) / 100;
+      } else {
+        map.set(item.sku, {
+          sku: item.sku,
+          name: item.name,
+          units: item.quantity,
+          revenue: Math.round(lineRev * 100) / 100,
+        });
+      }
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => b.revenue - a.revenue || b.units - a.units)
+    .slice(0, limit);
+}
+
+function escapeCsvCell(value: string | number | undefined): string {
+  const str = String(value ?? '');
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function ordersToCsv(orders: Order[], content?: SiteContent): string {
+  const headers = [
+    'Захиалгын дугаар',
+    'Огноо (UTC)',
+    'Төлөв',
+    'Хэрэглэгчийн нэр',
+    'Имэйл хаяг',
+    'Утасны дугаар',
+    'Гүйлгээний утга',
+    'Илгээгч банк',
+    'Илгээгчийн данс',
+    'Ширхэг',
+    'Дүн',
+    'Хөнгөлөлт',
+    'Хүргэлтийн төлбөр',
+    'Нийт дүн',
+    'Промо код',
+    'Баталгаажуулсан',
+    'Админ тэмдэглэл',
+  ];
+  const rows = orders.map((order) => [
+    order.orderNumber,
+    new Date(order.createdAtMs).toISOString(),
+    getOrderStatusLabel(order.status, content),
+    order.customerName,
+    order.customerEmail,
+    order.customerPhone,
+    order.bankTransferRef,
+    order.senderBankName,
+    order.senderAccountName,
+    order.itemsCount,
+    Math.round(order.subtotal),
+    Math.round(order.discountAmount ?? 0),
+    Math.round(order.shippingFee),
+    Math.round(order.total),
+    order.promoCode ?? '',
+    order.verifiedBy ?? '',
+    order.adminNotes ?? '',
+  ]);
+  return [headers, ...rows]
+    .map((row) => row.map((cell) => escapeCsvCell(cell)).join(','))
+    .join('\n');
+}
+
+export function isOwnerEmail(email: string | null | undefined, ownerEmail: string): boolean {
+  if (!email) return false;
+  return email.trim().toLowerCase() === ownerEmail.trim().toLowerCase();
+}
+
+// =========================================================================
+// Per-Size Stock, Low-Stock Alerts & Catalog Ordering
+// =========================================================================
+
+export function getSizeStock(
+  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock'>,
+  size: string
+): number {
+  const map = product.sizeStock;
+  if (map && typeof map === 'object' && Object.keys(map).length > 0) {
+    if (typeof map[size] === 'number') {
+      return Math.max(0, Math.floor(map[size]));
+    }
+    const upper = size.trim().toUpperCase();
+    for (const [k, v] of Object.entries(map)) {
+      if (k.trim().toUpperCase() === upper && typeof v === 'number') {
+        return Math.max(0, Math.floor(v));
+      }
+    }
+    return 0;
+  }
+  return Math.max(0, Math.floor(product.stock));
+}
+
+export function computeTotalStockFromSizes(
+  sizeStock: Record<string, number>,
+  sizes?: string[]
+): number {
+  const keys = sizes && sizes.length > 0 ? sizes : Object.keys(sizeStock);
+  return keys.reduce((acc, s) => {
+    const val = sizeStock[s] ?? 0;
+    return acc + Math.max(0, Math.floor(Number(val) || 0));
+  }, 0);
+}
+
+export function syncSizeStockDraft(
+  sizes: string[],
+  prevSizeStock?: Record<string, number>,
+  fallbackTotalStock = 0
+): Record<string, number> {
+  const next: Record<string, number> = {};
+  const cleanSizes = sizes.length > 0 ? sizes : ['M'];
+  const hadPrev = prevSizeStock && Object.keys(prevSizeStock).length > 0;
+
+  if (hadPrev) {
+    for (const s of cleanSizes) {
+      next[s] = Math.max(0, Math.floor(Number(prevSizeStock[s] ?? 0) || 0));
+    }
+    return next;
+  }
+
+  const total = Math.max(0, Math.floor(fallbackTotalStock));
+  const base = Math.floor(total / cleanSizes.length);
+  let rem = total % cleanSizes.length;
+  for (const s of cleanSizes) {
+    next[s] = base + (rem > 0 ? 1 : 0);
+    if (rem > 0) rem -= 1;
+  }
+  return next;
+}
+
+export function getTotalProductStock(
+  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock'>
+): number {
+  if (product.sizeStock && Object.keys(product.sizeStock).length > 0) {
+    return computeTotalStockFromSizes(product.sizeStock, product.sizes);
+  }
+  return Math.max(0, Math.floor(product.stock));
+}
+
+export function isProductOutOfStock(
+  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock'>
+): boolean {
+  const sizes = product.sizes.length > 0 ? product.sizes : ['OS'];
+  return getTotalProductStock(product) <= 0 || sizes.every((s) => getSizeStock(product, s) <= 0);
+}
+
+export function getFirstAvailableSize(
+  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock'>,
+  preferredSize?: string
+): string {
+  const sizes = product.sizes.length > 0 ? product.sizes : ['M'];
+  if (preferredSize && sizes.includes(preferredSize) && getSizeStock(product, preferredSize) > 0) {
+    return preferredSize;
+  }
+  const available = sizes.find((s) => getSizeStock(product, s) > 0);
+  return available ?? sizes[0] ?? 'M';
+}
+
+export function getLowStockSizes(
+  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock'>,
+  threshold = 3
+): Array<{ size: string; stock: number }> {
+  if (!product.sizeStock || Object.keys(product.sizeStock).length === 0) return [];
+  return product.sizes
+    .map((s) => ({ size: s, stock: getSizeStock(product, s) }))
+    .filter((entry) => entry.stock <= threshold);
+}
+
+export function hasLowStockWarning(
+  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock'>,
+  threshold = 3
+): boolean {
+  if (getTotalProductStock(product) <= threshold) return true;
+  if (product.sizeStock && Object.keys(product.sizeStock).length > 0) {
+    return product.sizes.some((s) => getSizeStock(product, s) <= threshold);
+  }
+  return false;
+}
+
+export function sortCatalogProducts(products: Product[]): Product[] {
+  return [...products].sort((a, b) => {
+    const orderA = typeof a.displayOrder === 'number' ? a.displayOrder : Number.MAX_SAFE_INTEGER;
+    const orderB = typeof b.displayOrder === 'number' ? b.displayOrder : Number.MAX_SAFE_INTEGER;
+    if (orderA !== orderB) return orderA - orderB;
+    return 0;
+  });
+}
+
+export function getFeaturedProducts(products: Product[], count = 3): Product[] {
+  const activeSorted = sortCatalogProducts(products).filter((p) => p.active);
+  const pinned = activeSorted.filter((p) => Boolean(p.featured));
+  const others = activeSorted.filter((p) => !p.featured);
+  return [...pinned, ...others].slice(0, count);
+}
+
+// =========================================================================
+// Date Range Filtering & Period Comparison Analytics
+// =========================================================================
+
+export type DateRangePreset = 'today' | '7d' | '30d' | 'month' | 'all';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function getDateRangeBounds(
+  preset: DateRangePreset,
+  nowMs = Date.now()
+): { startMs: number; endMs: number; prevStartMs: number; prevEndMs: number } | null {
+  if (preset === 'all') return null;
+  const now = new Date(nowMs);
+  if (preset === 'today') {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    return {
+      startMs: start,
+      endMs: nowMs,
+      prevStartMs: start - DAY_MS,
+      prevEndMs: start - 1,
+    };
+  }
+  if (preset === 'month') {
+    const start = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
+    return {
+      startMs: start,
+      endMs: nowMs,
+      prevStartMs: prevStart,
+      prevEndMs: start - 1,
+    };
+  }
+  const days = preset === '7d' ? 7 : 30;
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const start = startOfToday - (days - 1) * DAY_MS;
+  const span = days * DAY_MS;
+  return {
+    startMs: start,
+    endMs: nowMs,
+    prevStartMs: start - span,
+    prevEndMs: start - 1,
+  };
+}
+
+export function filterOrdersByDateRange(
+  orders: Order[],
+  preset: DateRangePreset,
+  nowMs = Date.now()
+): Order[] {
+  const bounds = getDateRangeBounds(preset, nowMs);
+  if (!bounds) return orders;
+  return orders.filter(
+    (o) => o.createdAtMs >= bounds.startMs && o.createdAtMs <= bounds.endMs
+  );
+}
+
+function calcDeltaPct(current: number, previous: number): number | null {
+  if (previous === 0) {
+    return current > 0 ? 100 : null;
+  }
+  return Math.round(((current - previous) / previous) * 100);
+}
+
+export interface PeriodComparisonResult {
+  currentOrders: Order[];
+  current: SalesMetrics;
+  previous: SalesMetrics | null;
+  deltas: {
+    grossRevenuePct: number | null;
+    verifiedRevenuePct: number | null;
+    pendingRevenuePct: number | null;
+    totalOrdersPct: number | null;
+    averageOrderValuePct: number | null;
+  };
+}
+
+export function computePeriodComparison(
+  orders: Order[],
+  preset: DateRangePreset,
+  categories?: StoreCategory[],
+  nowMs = Date.now()
+): PeriodComparisonResult {
+  const bounds = getDateRangeBounds(preset, nowMs);
+  if (!bounds) {
+    return {
+      currentOrders: orders,
+      current: computeSalesMetrics(orders, categories),
+      previous: null,
+      deltas: {
+        grossRevenuePct: null,
+        verifiedRevenuePct: null,
+        pendingRevenuePct: null,
+        totalOrdersPct: null,
+        averageOrderValuePct: null,
+      },
+    };
+  }
+
+  const currentOrders = orders.filter(
+    (o) => o.createdAtMs >= bounds.startMs && o.createdAtMs <= bounds.endMs
+  );
+  const previousOrders = orders.filter(
+    (o) => o.createdAtMs >= bounds.prevStartMs && o.createdAtMs <= bounds.prevEndMs
+  );
+
+  const current = computeSalesMetrics(currentOrders, categories);
+  const previous = computeSalesMetrics(previousOrders, categories);
+
+  return {
+    currentOrders,
+    current,
+    previous,
+    deltas: {
+      grossRevenuePct: calcDeltaPct(current.grossRevenue, previous.grossRevenue),
+      verifiedRevenuePct: calcDeltaPct(current.verifiedRevenue, previous.verifiedRevenue),
+      pendingRevenuePct: calcDeltaPct(current.pendingRevenue, previous.pendingRevenue),
+      totalOrdersPct: calcDeltaPct(current.totalOrders, previous.totalOrders),
+      averageOrderValuePct: calcDeltaPct(current.averageOrderValue, previous.averageOrderValue),
+    },
+  };
+}
+
+export interface RevenueTrendPoint {
+  label: string;
+  revenue: number;
+  verifiedRevenue: number;
+  ordersCount: number;
+}
+
+export function computeRevenueTrendSeries(
+  orders: Order[],
+  preset: DateRangePreset,
+  nowMs = Date.now()
+): RevenueTrendPoint[] {
+  const bucketMap = new Map<string, RevenueTrendPoint>();
+
+  if (preset === 'today') {
+    const startOfToday = new Date(
+      new Date(nowMs).getFullYear(),
+      new Date(nowMs).getMonth(),
+      new Date(nowMs).getDate()
+    ).getTime();
+    for (let h = 0; h < 24; h += 4) {
+      const label = `${String(h).padStart(2, '0')}ц`;
+      bucketMap.set(label, { label, revenue: 0, verifiedRevenue: 0, ordersCount: 0 });
+    }
+    for (const o of orders) {
+      if (o.status === 'cancelled' || o.createdAtMs < startOfToday || o.createdAtMs > nowMs) continue;
+      const hour = new Date(o.createdAtMs).getHours();
+      const bucketHour = Math.floor(hour / 4) * 4;
+      const label = `${String(bucketHour).padStart(2, '0')}ц`;
+      const point = bucketMap.get(label);
+      if (point) {
+        point.revenue += o.total;
+        if (o.status === 'verified' || o.status === 'shipped') point.verifiedRevenue += o.total;
+        point.ordersCount += 1;
+      }
+    }
+    return Array.from(bucketMap.values());
+  }
+
+  const daysCount =
+    preset === '7d' ? 7 : preset === 'month' ? Math.max(1, new Date(nowMs).getDate()) : preset === '30d' ? 10 : 7;
+
+  if (preset === '30d') {
+    const startOfToday = new Date(
+      new Date(nowMs).getFullYear(),
+      new Date(nowMs).getMonth(),
+      new Date(nowMs).getDate()
+    ).getTime();
+    const spanStart = startOfToday - 29 * DAY_MS;
+    for (let i = 0; i < 10; i++) {
+      const d = new Date(spanStart + i * 3 * DAY_MS);
+      const label = `${d.getMonth() + 1}/${d.getDate()}`;
+      bucketMap.set(String(i), { label, revenue: 0, verifiedRevenue: 0, ordersCount: 0 });
+    }
+    for (const o of orders) {
+      if (o.status === 'cancelled' || o.createdAtMs < spanStart || o.createdAtMs > nowMs) continue;
+      const idx = Math.min(9, Math.max(0, Math.floor((o.createdAtMs - spanStart) / (3 * DAY_MS))));
+      const point = bucketMap.get(String(idx));
+      if (point) {
+        point.revenue += o.total;
+        if (o.status === 'verified' || o.status === 'shipped') point.verifiedRevenue += o.total;
+        point.ordersCount += 1;
+      }
+    }
+    return Array.from(bucketMap.values());
+  }
+
+  const startOfToday = new Date(
+    new Date(nowMs).getFullYear(),
+    new Date(nowMs).getMonth(),
+    new Date(nowMs).getDate()
+  ).getTime();
+
+  for (let i = daysCount - 1; i >= 0; i--) {
+    const d = new Date(startOfToday - i * DAY_MS);
+    const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    const label = `${d.getMonth() + 1}/${d.getDate()}`;
+    bucketMap.set(key, { label, revenue: 0, verifiedRevenue: 0, ordersCount: 0 });
+  }
+
+  for (const o of orders) {
+    if (o.status === 'cancelled') continue;
+    const d = new Date(o.createdAtMs);
+    const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    const point = bucketMap.get(key);
+    if (point) {
+      point.revenue += o.total;
+      if (o.status === 'verified' || o.status === 'shipped') point.verifiedRevenue += o.total;
+      point.ordersCount += 1;
+    }
+  }
+  return Array.from(bucketMap.values());
+}
+
+// =========================================================================
+// Sizing Charts & Recommendation
+// =========================================================================
+
+export type FitPreference = 'fitted' | 'oversized' | 'baggy';
+
+export interface SizeRecommendation {
+  topSize: 'S' | 'M' | 'L' | 'XL';
+  bottomSize: '28' | '30' | '32' | '34';
+  fitSummary: string;
+  betweenNote?: string;
+  outOfRange?: boolean;
+}
+
+export const TOP_SIZE_CHART: TopSizeRow[] = DEFAULT_STORE_SIZE_CHARTS.tops;
+export const TEE_SIZE_CHART: TopSizeRow[] = DEFAULT_STORE_SIZE_CHARTS.tees;
+export const BOTTOM_SIZE_CHART: BottomSizeRow[] = DEFAULT_STORE_SIZE_CHARTS.bottoms;
+
+export function parseRangeBounds(rangeStr: string): { min: number; max: number } | null {
+  const matches = String(rangeStr ?? '').match(/\d+(?:\.\d+)?/g);
+  if (!matches || matches.length === 0) return null;
+  const nums = matches.map(Number).filter((n) => Number.isFinite(n));
+  if (nums.length === 0) return null;
+  if (nums.length === 1) return { min: nums[0], max: nums[0] };
+  return {
+    min: Math.min(nums[0], nums[1]),
+    max: Math.max(nums[0], nums[1]),
+  };
+}
+
+interface ParsedChartRow {
+  size: string;
+  hMin: number;
+  hMax: number;
+  wMin: number;
+  wMax: number;
+}
+
+function parseChartRows(
+  rows: Array<{ size: string; heightRange: string; weightRange: string }>
+): ParsedChartRow[] {
+  return rows
+    .map((row) => {
+      const h = parseRangeBounds(row.heightRange);
+      const w = parseRangeBounds(row.weightRange);
+      if (!h || !w) return null;
+      return {
+        size: row.size,
+        hMin: h.min,
+        hMax: h.max,
+        wMin: w.min,
+        wMax: w.max,
+      };
+    })
+    .filter((r): r is ParsedChartRow => r !== null);
+}
+
+function evaluateChartMatch(
+  rows: Array<{ size: string; heightRange: string; weightRange: string }>,
+  heightCm: number,
+  weightKg: number,
+  heightWeightRatio = 0.42
+): {
+  outOfRange: boolean;
+  matchedSize: string;
+  heightIdx: number;
+  weightIdx: number;
+} {
+  const parsed = parseChartRows(rows);
+  if (parsed.length === 0) {
+    return {
+      outOfRange: false,
+      matchedSize: rows[0]?.size ?? 'M',
+      heightIdx: 0,
+      weightIdx: 0,
+    };
+  }
+
+  const overallMinH = Math.min(...parsed.map((r) => r.hMin));
+  const overallMaxH = Math.max(...parsed.map((r) => r.hMax));
+  const overallMinW = Math.min(...parsed.map((r) => r.wMin));
+  const overallMaxW = Math.max(...parsed.map((r) => r.wMax));
+
+  // Check if height or weight falls outside the overall configured range
+  if (
+    heightCm < overallMinH ||
+    heightCm > overallMaxH ||
+    weightKg < overallMinW ||
+    weightKg > overallMaxW
+  ) {
+    return {
+      outOfRange: true,
+      matchedSize: 'Захиалгаар',
+      heightIdx: -1,
+      weightIdx: -1,
+    };
+  }
+
+  // Find row index whose height range covers heightCm (with 1cm boundary tolerance for contiguous ranges)
+  let hIdx = parsed.findIndex((r) => heightCm >= r.hMin && heightCm <= r.hMax);
+  if (hIdx === -1) {
+    hIdx = parsed.findIndex((r) => heightCm >= r.hMin - 1 && heightCm <= r.hMax + 1);
+  }
+  let wIdx = parsed.findIndex((r) => weightKg >= r.wMin && weightKg <= r.wMax);
+  if (wIdx === -1) {
+    wIdx = parsed.findIndex((r) => weightKg >= r.wMin - 1 && weightKg <= r.wMax + 1);
+  }
+
+  // If the admin configured non-contiguous ranges with a gap and the input falls in the gap
+  if (hIdx === -1 || wIdx === -1) {
+    return {
+      outOfRange: true,
+      matchedSize: 'Захиалгаар',
+      heightIdx: hIdx,
+      weightIdx: wIdx,
+    };
+  }
+
+  const combinedIdx = Math.max(
+    0,
+    Math.min(
+      parsed.length - 1,
+      Math.round(hIdx * heightWeightRatio + wIdx * (1 - heightWeightRatio))
+    )
+  );
+
+  return {
+    outOfRange: false,
+    matchedSize: parsed[combinedIdx].size,
+    heightIdx: hIdx,
+    weightIdx: wIdx,
+  };
+}
+
+export function resolveStoreSizeCharts(
+  config?: Pick<StoreConfig, 'sizeCharts'> | null
+): StoreSizeCharts {
+  const custom = config?.sizeCharts;
+  if (!custom) return DEFAULT_STORE_SIZE_CHARTS;
+
+  const mergeTopRows = (
+    rows: TopSizeRow[] | undefined,
+    fallback: TopSizeRow[]
+  ): TopSizeRow[] =>
+    fallback.map((defRow, idx) => {
+      const candidate = Array.isArray(rows)
+        ? rows.find((r) => r?.size === defRow.size) ?? rows[idx]
+        : undefined;
+      if (!candidate) return defRow;
+      return {
+        size: defRow.size,
+        heightRange: String(candidate.heightRange || defRow.heightRange).slice(0, 40),
+        weightRange: String(candidate.weightRange || defRow.weightRange).slice(0, 40),
+        chestCm: Math.max(10, Math.min(250, Number(candidate.chestCm) || defRow.chestCm)),
+        shoulderCm: Math.max(10, Math.min(200, Number(candidate.shoulderCm) || defRow.shoulderCm)),
+        lengthCm: Math.max(10, Math.min(250, Number(candidate.lengthCm) || defRow.lengthCm)),
+        sleeveCm: Math.max(5, Math.min(200, Number(candidate.sleeveCm) || defRow.sleeveCm)),
+      };
+    });
+
+  const mergeBottomRows = (
+    rows: BottomSizeRow[] | undefined,
+    fallback: BottomSizeRow[]
+  ): BottomSizeRow[] =>
+    fallback.map((defRow, idx) => {
+      const candidate = Array.isArray(rows)
+        ? rows.find((r) => r?.size === defRow.size) ?? rows[idx]
+        : undefined;
+      if (!candidate) return defRow;
+      return {
+        size: defRow.size,
+        heightRange: String(candidate.heightRange || defRow.heightRange).slice(0, 40),
+        weightRange: String(candidate.weightRange || defRow.weightRange).slice(0, 40),
+        waistCm: Math.max(20, Math.min(200, Number(candidate.waistCm) || defRow.waistCm)),
+        lengthCm: Math.max(20, Math.min(200, Number(candidate.lengthCm) || defRow.lengthCm)),
+        thighCm: Math.max(10, Math.min(120, Number(candidate.thighCm) || defRow.thighCm)),
+      };
+    });
+
+  return {
+    tops: mergeTopRows(custom.tops, DEFAULT_STORE_SIZE_CHARTS.tops),
+    tees: mergeTopRows(custom.tees, DEFAULT_STORE_SIZE_CHARTS.tees),
+    bottoms: mergeBottomRows(custom.bottoms, DEFAULT_STORE_SIZE_CHARTS.bottoms),
+    accessorySizeLabel:
+      typeof custom.accessorySizeLabel === 'string' && custom.accessorySizeLabel.trim()
+        ? custom.accessorySizeLabel.trim().slice(0, 60)
+        : DEFAULT_STORE_SIZE_CHARTS.accessorySizeLabel,
+    accessoryRange:
+      typeof custom.accessoryRange === 'string' && custom.accessoryRange.trim()
+        ? custom.accessoryRange.trim().slice(0, 60)
+        : DEFAULT_STORE_SIZE_CHARTS.accessoryRange,
+    accessoryNote:
+      typeof custom.accessoryNote === 'string' && custom.accessoryNote.trim()
+        ? custom.accessoryNote.trim().slice(0, 300)
+        : DEFAULT_STORE_SIZE_CHARTS.accessoryNote,
+  };
+}
+
+export function recommendSize(
+  heightCm: number,
+  weightKg: number,
+  fitPreference: FitPreference = 'oversized',
+  sizeCharts?: StoreSizeCharts
+): SizeRecommendation {
+  const h = Number(heightCm) || 0;
+  const w = Number(weightKg) || 0;
+  const charts = sizeCharts ?? DEFAULT_STORE_SIZE_CHARTS;
+
+  const topEval = evaluateChartMatch(charts.tops, h, w, 0.42);
+  const bottomEval = evaluateChartMatch(charts.bottoms, h, w, 0.25);
+
+  const topSizes: Array<'S' | 'M' | 'L' | 'XL'> = ['S', 'M', 'L', 'XL'];
+  const bottomSizes: Array<'28' | '30' | '32' | '34'> = ['28', '30', '32', '34'];
+
+  if (topEval.outOfRange && bottomEval.outOfRange) {
+    return {
+      topSize: 'XL',
+      bottomSize: '34',
+      outOfRange: true,
+      fitSummary: `Таны биеийн хэмжээнд (${h} см, ${w} кг) тохирох бэлэн размер манайд байхгүй байна. Та манай хуудас руу холбогдож өөрийн хэмжээгээр тусгай захиалга (Custom Order) өгөх боломжтой.`,
+    };
+  }
+
+  const baseTopIdx = Math.max(0, topSizes.indexOf(topEval.matchedSize as 'S' | 'M' | 'L' | 'XL'));
+  const topAdjust = fitPreference === 'fitted' ? -1 : fitPreference === 'baggy' ? 1 : 0;
+  const finalTopIdx = Math.max(0, Math.min(3, baseTopIdx + topAdjust));
+
+  const baseBottomIdx = Math.max(
+    0,
+    bottomSizes.indexOf(bottomEval.matchedSize as '28' | '30' | '32' | '34')
+  );
+  const bottomAdjust = fitPreference === 'baggy' ? 1 : 0;
+  const finalBottomIdx = Math.max(0, Math.min(3, baseBottomIdx + bottomAdjust));
+
+  const topSize = topSizes[finalTopIdx];
+  const bottomSize = bottomSizes[finalBottomIdx];
+
+  const fitLabels: Record<FitPreference, string> = {
+    fitted: 'Биед илүү цэвэр таарсан суулттай харагдана.',
+    oversized: 'Zyvesque-ийн үндсэн мөр унасан бокси суултаар яг зохицно.',
+    baggy: 'Илүү чөлөөтэй, өргөн стритвэр силуэтээр сууна.',
+  };
+
+  let betweenNote: string | undefined;
+  if (
+    topEval.heightIdx >= 0 &&
+    topEval.weightIdx >= 0 &&
+    Math.abs(topEval.heightIdx - topEval.weightIdx) >= 2
+  ) {
+    betweenNote =
+      topEval.heightIdx > topEval.weightIdx
+        ? 'Таны өндөр жингээсээ арай өндөр ангилалд байгаа тул ханцуй, уртыг бодолцвол нэг размер ахиулж үзээрэй.'
+        : 'Цээж болон мөрний хэсэгт илүү чөлөөтэй байлгах үүднээс жинд суурилсан хэмжээг санал болголоо.';
+  }
+
+  return {
+    topSize,
+    bottomSize,
+    fitSummary: `${h} см өндөр, ${w} кг жинд: ${fitLabels[fitPreference]}`,
+    betweenNote,
+    outOfRange: false,
+  };
+}
+
+export function inferProductChartMode(
+  product: Pick<Product, 'category' | 'sizes'> & Partial<Pick<Product, 'garmentType'>>
+): 'tops' | 'bottoms' | 'accessories' {
+  const available = product.sizes ?? [];
+  if (
+    product.category === 'Accessories' ||
+    product.garmentType === 'cap' ||
+    product.garmentType === 'beanie' ||
+    (available.length === 1 && available[0]?.toUpperCase() === 'OS')
+  ) {
+    return 'accessories';
+  }
+  if (product.category === 'Bottoms' || product.garmentType === 'cargo') {
+    return 'bottoms';
+  }
+  return 'tops';
+}
+
+export function sanitizeCustomSizeChart(raw: unknown): ProductCustomSizeChart | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const rec = raw as Record<string, unknown>;
+  const mode = rec.mode;
+  if (mode !== 'tops' && mode !== 'bottoms' && mode !== 'accessories') return undefined;
+
+  if (mode === 'accessories') {
+    return {
+      mode: 'accessories',
+      accessorySizeLabel:
+        typeof rec.accessorySizeLabel === 'string' && rec.accessorySizeLabel.trim()
+          ? rec.accessorySizeLabel.trim().slice(0, 60)
+          : DEFAULT_STORE_SIZE_CHARTS.accessorySizeLabel,
+      accessoryRange:
+        typeof rec.accessoryRange === 'string' && rec.accessoryRange.trim()
+          ? rec.accessoryRange.trim().slice(0, 60)
+          : DEFAULT_STORE_SIZE_CHARTS.accessoryRange,
+      accessoryNote:
+        typeof rec.accessoryNote === 'string' && rec.accessoryNote.trim()
+          ? rec.accessoryNote.trim().slice(0, 300)
+          : DEFAULT_STORE_SIZE_CHARTS.accessoryNote,
+    };
+  }
+
+  if (mode === 'bottoms') {
+    if (!Array.isArray(rec.bottoms) || rec.bottoms.length === 0) return undefined;
+    const rows: BottomSizeRow[] = [];
+    for (const item of rec.bottoms.slice(0, 10)) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const size = typeof r.size === 'string' ? r.size.trim().slice(0, 16) : '';
+      if (!size) continue;
+      rows.push({
+        size,
+        heightRange: String(r.heightRange ?? '165 – 178 см').slice(0, 40),
+        weightRange: String(r.weightRange ?? '58 – 72 кг').slice(0, 40),
+        waistCm: Math.max(20, Math.min(200, Number(r.waistCm) || 78)),
+        lengthCm: Math.max(20, Math.min(200, Number(r.lengthCm) || 102)),
+        thighCm: Math.max(10, Math.min(120, Number(r.thighCm) || 33)),
+      });
+    }
+    return rows.length > 0 ? { mode: 'bottoms', bottoms: rows } : undefined;
+  }
+
+  if (!Array.isArray(rec.tops) || rec.tops.length === 0) return undefined;
+  const rows: TopSizeRow[] = [];
+  for (const item of rec.tops.slice(0, 10)) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const size = typeof r.size === 'string' ? r.size.trim().slice(0, 16) : '';
+    if (!size) continue;
+    rows.push({
+      size,
+      heightRange: String(r.heightRange ?? '165 – 178 см').slice(0, 40),
+      weightRange: String(r.weightRange ?? '58 – 72 кг').slice(0, 40),
+      chestCm: Math.max(10, Math.min(250, Number(r.chestCm) || 120)),
+      shoulderCm: Math.max(10, Math.min(200, Number(r.shoulderCm) || 56)),
+      lengthCm: Math.max(10, Math.min(250, Number(r.lengthCm) || 70)),
+      sleeveCm: Math.max(5, Math.min(200, Number(r.sleeveCm) || 60)),
+    });
+  }
+  return rows.length > 0 ? { mode: 'tops', tops: rows } : undefined;
+}
+
+export function buildDefaultCustomSizeChartForProduct(
+  product: Pick<Product, 'category' | 'sizes'> & Partial<Pick<Product, 'garmentType'>>,
+  categoryCharts?: StoreSizeCharts
+): ProductCustomSizeChart {
+  const charts = categoryCharts ?? DEFAULT_STORE_SIZE_CHARTS;
+  const mode = inferProductChartMode(product);
+  if (mode === 'accessories') {
+    return {
+      mode: 'accessories',
+      accessorySizeLabel: charts.accessorySizeLabel,
+      accessoryRange: charts.accessoryRange,
+      accessoryNote: charts.accessoryNote,
+    };
+  }
+
+  const productSizes = product.sizes.length > 0 ? product.sizes.slice(0, 10) : mode === 'bottoms' ? ['28', '30', '32', '34'] : ['S', 'M', 'L', 'XL'];
+
+  if (mode === 'bottoms') {
+    const templateRows = charts.bottoms;
+    const rows: BottomSizeRow[] = productSizes.map((sz, idx) => {
+      const existing = templateRows.find((r) => r.size.toUpperCase() === sz.toUpperCase()) ?? templateRows[Math.min(idx, templateRows.length - 1)];
+      return {
+        size: sz,
+        heightRange: existing?.heightRange ?? '168 – 178 см',
+        weightRange: existing?.weightRange ?? '60 – 72 кг',
+        waistCm: existing?.waistCm ?? 78,
+        lengthCm: existing?.lengthCm ?? 102,
+        thighCm: existing?.thighCm ?? 33,
+      };
+    });
+    return { mode: 'bottoms', bottoms: rows };
+  }
+
+  const templateRows = product.category === 'Tees' ? charts.tees : charts.tops;
+  const rows: TopSizeRow[] = productSizes.map((sz, idx) => {
+    const existing = templateRows.find((r) => r.size.toUpperCase() === sz.toUpperCase()) ?? templateRows[Math.min(idx, templateRows.length - 1)];
+    return {
+      size: sz,
+      heightRange: existing?.heightRange ?? '168 – 178 см',
+      weightRange: existing?.weightRange ?? '60 – 72 кг',
+      chestCm: existing?.chestCm ?? 122,
+      shoulderCm: existing?.shoulderCm ?? 56,
+      lengthCm: existing?.lengthCm ?? 70,
+      sleeveCm: existing?.sleeveCm ?? 60,
+    };
+  });
+  return { mode: 'tops', tops: rows };
+}
+
+export interface ResolvedProductSizeChart {
+  isCustom: boolean;
+  mode: 'tops' | 'bottoms' | 'accessories';
+  chartTab: 'tops' | 'tees' | 'bottoms' | 'accessories';
+  topRows: TopSizeRow[];
+  bottomRows: BottomSizeRow[];
+  accessorySizeLabel: string;
+  accessoryRange: string;
+  accessoryNote: string;
+}
+
+export function resolveProductSizeChart(
+  product: Pick<Product, 'category' | 'sizes'> & Partial<Pick<Product, 'garmentType' | 'customSizeChart'>>,
+  categoryCharts?: StoreSizeCharts
+): ResolvedProductSizeChart {
+  const charts = categoryCharts ?? DEFAULT_STORE_SIZE_CHARTS;
+  const cleanCustom = sanitizeCustomSizeChart(product.customSizeChart);
+  if (cleanCustom) {
+    if (cleanCustom.mode === 'accessories') {
+      return {
+        isCustom: true,
+        mode: 'accessories',
+        chartTab: 'accessories',
+        topRows: [],
+        bottomRows: [],
+        accessorySizeLabel: cleanCustom.accessorySizeLabel || charts.accessorySizeLabel,
+        accessoryRange: cleanCustom.accessoryRange || charts.accessoryRange,
+        accessoryNote: cleanCustom.accessoryNote || charts.accessoryNote,
+      };
+    }
+    if (cleanCustom.mode === 'bottoms' && cleanCustom.bottoms && cleanCustom.bottoms.length > 0) {
+      return {
+        isCustom: true,
+        mode: 'bottoms',
+        chartTab: 'bottoms',
+        topRows: [],
+        bottomRows: cleanCustom.bottoms,
+        accessorySizeLabel: charts.accessorySizeLabel,
+        accessoryRange: charts.accessoryRange,
+        accessoryNote: charts.accessoryNote,
+      };
+    }
+    if (cleanCustom.mode === 'tops' && cleanCustom.tops && cleanCustom.tops.length > 0) {
+      return {
+        isCustom: true,
+        mode: 'tops',
+        chartTab: product.category === 'Tees' ? 'tees' : 'tops',
+        topRows: cleanCustom.tops,
+        bottomRows: [],
+        accessorySizeLabel: charts.accessorySizeLabel,
+        accessoryRange: charts.accessoryRange,
+        accessoryNote: charts.accessoryNote,
+      };
+    }
+  }
+
+  const mode = inferProductChartMode(product);
+  if (mode === 'accessories') {
+    return {
+      isCustom: false,
+      mode: 'accessories',
+      chartTab: 'accessories',
+      topRows: [],
+      bottomRows: [],
+      accessorySizeLabel: charts.accessorySizeLabel,
+      accessoryRange: charts.accessoryRange,
+      accessoryNote: charts.accessoryNote,
+    };
+  }
+  if (mode === 'bottoms') {
+    return {
+      isCustom: false,
+      mode: 'bottoms',
+      chartTab: 'bottoms',
+      topRows: [],
+      bottomRows: charts.bottoms,
+      accessorySizeLabel: charts.accessorySizeLabel,
+      accessoryRange: charts.accessoryRange,
+      accessoryNote: charts.accessoryNote,
+    };
+  }
+  const isTee = product.category === 'Tees' || product.garmentType === 'tee';
+  return {
+    isCustom: false,
+    mode: 'tops',
+    chartTab: isTee ? 'tees' : 'tops',
+    topRows: isTee ? charts.tees : charts.tops,
+    bottomRows: [],
+    accessorySizeLabel: charts.accessorySizeLabel,
+    accessoryRange: charts.accessoryRange,
+    accessoryNote: charts.accessoryNote,
+  };
+}
+
+export interface ProductSizeMatch {
+  recommendedSize: string;
+  chartTab: 'tops' | 'tees' | 'bottoms' | 'accessories';
+  isCustomChart: boolean;
+  fitSummary: string;
+  betweenNote?: string;
+  outOfRange?: boolean;
+  matchedTopRow?: TopSizeRow;
+  matchedBottomRow?: BottomSizeRow;
+}
+
+export function recommendSizeForProduct(
+  product: Pick<Product, 'name' | 'category' | 'sizes'> &
+    Partial<Pick<Product, 'garmentType' | 'customSizeChart'>>,
+  heightCm: number,
+  weightKg: number,
+  sizeCharts?: StoreSizeCharts
+): ProductSizeMatch {
+  const h = Number(heightCm) || 0;
+  const w = Number(weightKg) || 0;
+  const available = product.sizes.length > 0 ? product.sizes : ['M'];
+  const charts = sizeCharts ?? DEFAULT_STORE_SIZE_CHARTS;
+  const resolved = resolveProductSizeChart(product, charts);
+
+  if (resolved.mode === 'accessories') {
+    return {
+      recommendedSize: available[0] ?? resolved.accessorySizeLabel ?? 'OS',
+      chartTab: 'accessories',
+      isCustomChart: resolved.isCustom,
+      fitSummary: `${product.name} — Нэг размер (${resolved.accessoryRange} тойрогт чөлөөтэй тохируулна).`,
+      outOfRange: false,
+    };
+  }
+
+  const activeRows = resolved.mode === 'bottoms' ? resolved.bottomRows : resolved.topRows;
+
+  const evalResult = evaluateChartMatch(
+    activeRows,
+    h,
+    w,
+    resolved.mode === 'bottoms' ? 0.25 : 0.42
+  );
+
+  if (evalResult.outOfRange) {
+    return {
+      recommendedSize: 'Захиалгаар',
+      chartTab: resolved.chartTab,
+      isCustomChart: resolved.isCustom,
+      outOfRange: true,
+      fitSummary: `Таны биеийн хэмжээнд (${h} см, ${w} кг) тохирох бэлэн размер манайд байхгүй байна. Та манай хуудас руу холбогдож өөрийн хэмжээгээр тусгай захиалга (Custom Order) өгөх боломжтой.`,
+    };
+  }
+
+  let betweenNote: string | undefined;
+  if (Math.abs(evalResult.heightIdx - evalResult.weightIdx) >= 2) {
+    betweenNote =
+      evalResult.heightIdx > evalResult.weightIdx
+        ? 'Таны өндөр жингээсээ арай өндөр ангилалд байгаа тул ханцуй, уртыг бодолцвол нэг размер ахиулж үзээрэй.'
+        : 'Цээж болон мөрний хэсэгт илүү чөлөөтэй байлгах үүднээс жинд суурилсан хэмжээг санал болголоо.';
+  }
+
+  // Match against available sizes on the product
+  const order = activeRows.map((r) => r.size.toUpperCase());
+  const targetIdx = order.indexOf(evalResult.matchedSize.toUpperCase());
+  let matched = available.find(
+    (s) => s.toUpperCase() === evalResult.matchedSize.toUpperCase()
+  );
+
+  if (!matched) {
+    let bestDist = Infinity;
+    for (const s of available) {
+      const sIdx = order.indexOf(s.toUpperCase());
+      if (sIdx >= 0 && targetIdx >= 0) {
+        const dist = Math.abs(sIdx - targetIdx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          matched = s;
+        }
+      }
+    }
+    if (!matched) {
+      matched = available[0];
+    }
+  }
+
+  const matchedTopRow =
+    resolved.mode === 'tops'
+      ? resolved.topRows.find((r) => r.size.toUpperCase() === matched.toUpperCase())
+      : undefined;
+  const matchedBottomRow =
+    resolved.mode === 'bottoms'
+      ? resolved.bottomRows.find((r) => r.size.toUpperCase() === matched.toUpperCase())
+      : undefined;
+
+  return {
+    recommendedSize: matched,
+    chartTab: resolved.chartTab,
+    isCustomChart: resolved.isCustom,
+    matchedTopRow,
+    matchedBottomRow,
+    fitSummary:
+      resolved.mode === 'bottoms'
+        ? `${h} см өндөр, ${w} кг жинд «${product.name}» өмдний ${matched} размер яг тохирно.`
+        : `${h} см өндөр, ${w} кг жинд «${product.name}» загварын ${matched} размер яг тохирно.`,
+    betweenNote,
+    outOfRange: false,
+  };
+}
+
+
+

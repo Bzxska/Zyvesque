@@ -1,0 +1,6 @@
+{
+  "name": "NOX ARCHIVE",
+  "description": "Technical streetwear storefront with bank transfer checkout and Firebase-backed sales admin console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,640 @@
+import { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { AdminDashboard } from './components/AdminDashboard';
+import { CartDrawer } from './components/CartDrawer';
+import { ZyvesqueNavbarLogo } from './components/ChromeMotifs';
+import { CollectionPage } from './components/CollectionPage';
+import { Header } from './components/Header';
+import { HeroSection } from './components/HeroSection';
+import { LookbookSection } from './components/LookbookSection';
+import { OrderTrackerModal } from './components/OrderTrackerModal';
+import { ProductGrid } from './components/ProductGrid';
+import { ProductModal } from './components/ProductModal';
+import { SizingPage } from './components/SizingPage';
+import { SpaceBackdrop } from './components/SpaceBackdrop';
+import { DEFAULT_STORE_CONFIG, SEED_PRODUCTS } from './data/seedCatalog';
+import { auth } from './firebase';
+import {
+  addAdminUserAdmin,
+  checkIsAdmin,
+  createBankTransferOrder,
+  deleteOrderAdmin,
+  deleteProductAdmin,
+  removeAdminUserAdmin,
+  seedCatalogToFirestore,
+  signInWithGoogle,
+  signOutUser,
+  subscribeAdminsAdmin,
+  subscribeAllOrdersAdmin,
+  subscribeProducts,
+  subscribeStoreConfig,
+  subscribeUserOrders,
+  updateOrderStatusAdmin,
+  updateStoreConfigAdmin,
+  upsertProductAdmin,
+} from './services/firestoreService';
+import type {
+  AdminUserRecord,
+  CartItem,
+  CheckoutFormInput,
+  Order,
+  OrderStatus,
+  Product,
+  ProductCategory,
+  StoreConfig,
+} from './types/store';
+import {
+  buildDefaultTransferRef,
+  calculateOrderSummary,
+  filterProducts,
+  generateOrderNumber,
+  getFirstAvailableSize,
+  getSizeStock,
+  mergeSiteContent,
+  recommendSize,
+  resolveStoreCategories,
+  resolveStoreSizeCharts,
+} from './utils/storeLogic';
+
+function isAdminLocation(): boolean {
+  return window.location.pathname === '/admin' || window.location.hash === '#admin';
+}
+
+function isCollectionLocation(): boolean {
+  return window.location.pathname === '/collection' || window.location.hash === '#collection-page';
+}
+
+function isSizingLocation(): boolean {
+  return window.location.pathname === '/sizing' || window.location.hash === '#sizing-page';
+}
+
+function resolveViewFromLocation(): 'store' | 'collection' | 'sizing' | 'admin' {
+  if (isAdminLocation()) return 'admin';
+  if (isCollectionLocation()) return 'collection';
+  if (isSizingLocation()) return 'sizing';
+  return 'store';
+}
+
+export default function App() {
+  const [view, setView] = useState<'store' | 'collection' | 'sizing' | 'admin'>(() =>
+    resolveViewFromLocation()
+  );
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  // Storefront data
+  const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
+  const [storeConfig, setStoreConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
+  const [selectedCategory, setSelectedCategory] = useState<'All' | ProductCategory>('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [inspectedProduct, setInspectedProduct] = useState<Product | null>(null);
+
+  // Sizing profile state
+  const [heightCm, setHeightCm] = useState(175);
+  const [weightKg, setWeightKg] = useState(70);
+
+  // Cart & Modals
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isTrackerOpen, setIsTrackerOpen] = useState(false);
+  const [bagToast, setBagToast] = useState<string | null>(null);
+
+  // Orders & Admin Records
+  const [userOrders, setUserOrders] = useState<Order[]>([]);
+  const [adminOrders, setAdminOrders] = useState<Order[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
+  const [localSessionOrders, setLocalSessionOrders] = useState<Order[]>([]);
+
+  useEffect(() => {
+    const syncRoute = () => {
+      setView(resolveViewFromLocation());
+    };
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      if (nextUser) {
+        const adminFlag = await checkIsAdmin(nextUser);
+        setIsAdmin(adminFlag);
+      } else {
+        setIsAdmin(false);
+      }
+      setAuthReady(true);
+    });
+    return () => unsubAuth();
+  }, []);
+
+  // Public catalog & bank config listeners
+  useEffect(() => {
+    const unsubProducts = subscribeProducts(
+      (list) => setProducts(list),
+      () => setProducts(SEED_PRODUCTS)
+    );
+    const unsubConfig = subscribeStoreConfig(
+      (cfg) => setStoreConfig(cfg),
+      () => setStoreConfig(DEFAULT_STORE_CONFIG)
+    );
+    return () => {
+      unsubProducts();
+      unsubConfig();
+    };
+  }, []);
+
+  // Authenticated customer orders listener
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) {
+      setUserOrders([]);
+      return;
+    }
+    const unsub = subscribeUserOrders(
+      user.uid,
+      (orders) => setUserOrders(orders),
+      () => setUserOrders([])
+    );
+    return () => unsub();
+  }, [authReady, user]);
+
+  // Authenticated admin listeners (all orders + delegated admins)
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin) {
+      setAdminOrders([]);
+      setAdminUsers([]);
+      return;
+    }
+    const unsubOrders = subscribeAllOrdersAdmin(
+      (orders) => setAdminOrders(orders),
+      () => setAdminOrders([])
+    );
+    const unsubAdmins = subscribeAdminsAdmin(
+      (list) => setAdminUsers(list),
+      () => setAdminUsers([])
+    );
+    return () => {
+      unsubOrders();
+      unsubAdmins();
+    };
+  }, [authReady, user, isAdmin]);
+
+  const openCollectionPage = () => {
+    if (window.location.pathname !== '/collection') {
+      window.history.pushState({}, '', '/collection');
+    }
+    setView('collection');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openSizingPage = () => {
+    if (window.location.pathname !== '/sizing') {
+      window.history.pushState({}, '', '/sizing');
+    }
+    setView('sizing');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const backToStorefront = (sectionId?: string) => {
+    const wasNotStore = view !== 'store';
+    if (window.location.pathname !== '/' || window.location.hash) {
+      window.history.pushState({}, '', '/');
+    }
+    setView('store');
+    if (sectionId) {
+      if (wasNotStore) {
+        setTimeout(() => {
+          document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+        }, 60);
+      } else {
+        document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+      }
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const siteContent = useMemo(
+    () => mergeSiteContent(storeConfig.siteContent),
+    [storeConfig.siteContent]
+  );
+
+  const storeCategories = useMemo(
+    () => resolveStoreCategories(storeConfig),
+    [storeConfig]
+  );
+
+  useEffect(() => {
+    if (
+      selectedCategory !== 'All' &&
+      !storeCategories.some((c) => c.id === selectedCategory)
+    ) {
+      setSelectedCategory('All');
+    }
+  }, [selectedCategory, storeCategories]);
+
+  const sizeRecommendation = useMemo(
+    () => recommendSize(heightCm, weightKg, 'oversized', resolveStoreSizeCharts(storeConfig)),
+    [heightCm, weightKg, storeConfig]
+  );
+
+  const visibleProducts = useMemo(
+    () =>
+      filterProducts(products, {
+        category: selectedCategory,
+        query: searchQuery,
+      }),
+    [products, selectedCategory, searchQuery]
+  );
+
+  const cartCount = useMemo(
+    () => cart.reduce((acc, item) => acc + item.quantity, 0),
+    [cart]
+  );
+
+  const combinedCustomerOrders = useMemo(() => {
+    const map = new Map<string, Order>();
+    for (const o of localSessionOrders) map.set(o.id, o);
+    for (const o of userOrders) map.set(o.id, o);
+    return Array.from(map.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [localSessionOrders, userOrders]);
+
+  const handleAddToBag = (product: Product, size: string) => {
+    const maxForSize = getSizeStock(product, size);
+    if (maxForSize <= 0) {
+      setBagToast(`${product.name} (${size}) размер дууссан байна`);
+      setTimeout(() => setBagToast(null), 2400);
+      return;
+    }
+    const currentQty =
+      cart.find((item) => item.productId === product.id && item.size === size)?.quantity ?? 0;
+    if (currentQty >= maxForSize) {
+      setBagToast(`${product.name} (${size}) хамгийн ихдээ ${maxForSize} ширхэг үлдсэн байна`);
+      setTimeout(() => setBagToast(null), 2400);
+      return;
+    }
+
+    setCart((prev) => {
+      const idx = prev.findIndex(
+        (item) => item.productId === product.id && item.size === size
+      );
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], quantity: Math.min(maxForSize, next[idx].quantity + 1) };
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          productId: product.id,
+          sku: product.sku,
+          name: product.name,
+          category: product.category,
+          garmentType: product.garmentType,
+          motifType: product.motifType,
+          imageUrl: product.imageUrl,
+          size,
+          unitPrice: product.price,
+          quantity: 1,
+        },
+      ];
+    });
+    setBagToast(`${product.name} (${size}) сагсанд нэмэгдлээ`);
+    setTimeout(() => setBagToast(null), 2400);
+  };
+
+  const handleUpdateQty = (productId: string, size: string, delta: number) => {
+    if (delta > 0) {
+      const product = products.find((p) => p.id === productId);
+      const current = cart.find((c) => c.productId === productId && c.size === size);
+      if (product && current) {
+        const maxForSize = getSizeStock(product, size);
+        if (current.quantity + delta > maxForSize) {
+          setBagToast(`${product.name} (${size}) үлдэгдэл: ${maxForSize} ширхэг`);
+          setTimeout(() => setBagToast(null), 2400);
+          return;
+        }
+      }
+    }
+    setCart((prev) =>
+      prev
+        .map((item) =>
+          item.productId === productId && item.size === size
+            ? { ...item, quantity: item.quantity + delta }
+            : item
+        )
+        .filter((item) => item.quantity > 0)
+    );
+  };
+
+  const handleRemoveItem = (productId: string, size: string) => {
+    setCart((prev) =>
+      prev.filter((item) => !(item.productId === productId && item.size === size))
+    );
+  };
+
+  const handleSignInGoogle = async (): Promise<User | null> => {
+    try {
+      return await signInWithGoogle();
+    } catch {
+      return null;
+    }
+  };
+
+  const handleSubmitOrder = async (
+    form: CheckoutFormInput,
+    asPreviewLocal: boolean
+  ): Promise<Order> => {
+    if (!asPreviewLocal && user && user.emailVerified) {
+      const created = await createBankTransferOrder({
+        user,
+        cart,
+        form,
+        config: storeConfig,
+      });
+      setCart([]);
+      return created;
+    }
+
+    // Local preview session order when unauthenticated
+    const now = Date.now();
+    const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+    const totals = calculateOrderSummary(cart, storeConfig, form.promoCode);
+    const localOrder: Order = {
+      id: `local_${now}_${suffix.toLowerCase()}`,
+      orderNumber: generateOrderNumber(now, suffix),
+      userId: user?.uid ?? 'local-guest',
+      customerName: form.customerName.trim(),
+      customerEmail: form.customerEmail.trim(),
+      customerPhone: form.customerPhone.trim(),
+      shippingAddress: form.shippingAddress.trim(),
+      city: form.city.trim(),
+      postalCode: form.postalCode.trim() || '00000',
+      items: cart.map((c) => ({
+        productId: c.productId,
+        sku: c.sku,
+        name: c.name,
+        category: c.category,
+        size: c.size,
+        unitPrice: c.unitPrice,
+        quantity: c.quantity,
+      })),
+      itemsCount: totals.itemsCount,
+      subtotal: totals.subtotal,
+      ...(totals.appliedPromoCode && totals.discountAmount > 0
+        ? {
+            promoCode: totals.appliedPromoCode,
+            discountAmount: totals.discountAmount,
+          }
+        : {}),
+      shippingFee: totals.shippingFee,
+      total: totals.total,
+      paymentMethod: 'bank_transfer',
+      bankTransferRef:
+        form.bankTransferRef.trim() || buildDefaultTransferRef(form.customerName, form.customerPhone),
+      senderBankName: form.senderBankName.trim(),
+      senderAccountName: form.senderAccountName.trim(),
+      transferNote: form.transferNote.trim() || undefined,
+      status: 'pending_verification',
+      stockDeducted: false,
+      createdAtMs: now,
+      updatedAtMs: now,
+      isDemo: true,
+    };
+    setLocalSessionOrders((prev) => [localOrder, ...prev]);
+    setCart([]);
+    return localOrder;
+  };
+
+  const handleAdminUpdateOrderStatus = async (
+    orderId: string,
+    status: OrderStatus,
+    adminNotes?: string
+  ): Promise<{ stockAction: 'deducted' | 'restored' | 'none' }> => {
+    return updateOrderStatusAdmin({
+      orderId,
+      status,
+      adminEmail: user?.email ?? 'admin',
+      adminNotes,
+    });
+  };
+
+  const handleAdminUpsertProduct = async (product: Product, isNew: boolean) => {
+    await upsertProductAdmin(product, isNew);
+  };
+
+  const handleAdminUpdateStoreConfig = async (nextConfig: StoreConfig) => {
+    await updateStoreConfigAdmin(nextConfig);
+  };
+
+  if (view === 'admin') {
+    return (
+      <AdminDashboard
+        user={user}
+        isAdmin={isAdmin}
+        authReady={authReady}
+        adminOrders={adminOrders}
+        products={products}
+        storeConfig={storeConfig}
+        adminUsers={adminUsers}
+        onSignInGoogle={handleSignInGoogle}
+        onSignOut={signOutUser}
+        onBackToStore={backToStorefront}
+        onUpdateOrderStatus={handleAdminUpdateOrderStatus}
+        onDeleteOrder={deleteOrderAdmin}
+        onUpsertProduct={handleAdminUpsertProduct}
+        onDeleteProduct={deleteProductAdmin}
+        onSeedCatalog={seedCatalogToFirestore}
+        onUpdateStoreConfig={handleAdminUpdateStoreConfig}
+        onAddAdminUser={addAdminUserAdmin}
+        onRemoveAdminUser={removeAdminUserAdmin}
+      />
+    );
+  }
+
+  return (
+    <div id="top" className="relative min-h-screen bg-[#02020A] text-[#F2F0FA]">
+      <SpaceBackdrop />
+
+      <div className="relative z-10">
+        <Header
+          currentView={view === 'collection' ? 'collection' : view === 'sizing' ? 'sizing' : 'store'}
+          cartCount={cartCount}
+          siteContent={siteContent}
+          onOpenCart={() => setIsCartOpen(true)}
+          onOpenTracker={() => setIsTrackerOpen(true)}
+          onOpenCollectionPage={openCollectionPage}
+          onOpenSizingPage={openSizingPage}
+          onBackHome={backToStorefront}
+        />
+
+        <main key={view} className="view-enter">
+          {view === 'collection' ? (
+            <CollectionPage
+              products={visibleProducts}
+              totalCatalogCount={products.length}
+              categories={storeCategories}
+              selectedCategory={selectedCategory}
+              siteContent={siteContent}
+              onSelectCategory={setSelectedCategory}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              onInspectProduct={(p) => setInspectedProduct(p)}
+              onQuickAdd={(p) => handleAddToBag(p, getFirstAvailableSize(p))}
+              onBackHome={() => backToStorefront()}
+            />
+          ) : view === 'sizing' ? (
+            <SizingPage
+              siteContent={siteContent}
+              storeConfig={storeConfig}
+              categories={storeCategories}
+              products={products}
+              heightCm={heightCm}
+              weightKg={weightKg}
+              onChangeHeight={setHeightCm}
+              onChangeWeight={setWeightKg}
+              onAddToBag={handleAddToBag}
+              onInspectProduct={(p) => setInspectedProduct(p)}
+              onBackHome={() => backToStorefront()}
+              onOpenCollectionPage={openCollectionPage}
+            />
+          ) : (
+            <>
+              <HeroSection
+                siteContent={siteContent}
+                onExploreCollection={openCollectionPage}
+              />
+
+              <ProductGrid
+                products={products}
+                totalCatalogCount={products.length}
+                categories={storeCategories}
+                siteContent={siteContent}
+                onInspectProduct={(p) => setInspectedProduct(p)}
+                onQuickAdd={(p) => handleAddToBag(p, getFirstAvailableSize(p))}
+                onOpenCollectionPage={openCollectionPage}
+              />
+
+              <LookbookSection siteContent={siteContent} storeConfig={storeConfig} />
+            </>
+          )}
+        </main>
+
+        <footer className="cosmic-panel border-t border-[rgba(132,124,250,0.2)] px-6 py-10">
+          <div className="mx-auto flex max-w-[1280px] flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
+            <div>
+              <ZyvesqueNavbarLogo className="h-11 w-auto" />
+              <p className="mt-2 text-xs text-[#A4A4C8]">
+                {siteContent.footerTagline}
+              </p>
+              <p className="mt-1.5 max-w-xl text-[11px] leading-relaxed text-[#8A8AB2]">
+                <span className="font-semibold text-[#C6C0FF]">{siteContent.noRefundPolicyTitle}:</span>{' '}
+                {siteContent.noRefundPolicyText}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-6 text-xs text-[#A4A4C8]">
+              <button
+                type="button"
+                onClick={openCollectionPage}
+                className="hover:text-[#FFFFFF] cursor-pointer"
+              >
+                {siteContent.navCollection}
+              </button>
+              <button
+                type="button"
+                onClick={openSizingPage}
+                className="hover:text-[#FFFFFF] cursor-pointer"
+              >
+                {siteContent.navSizing}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsTrackerOpen(true)}
+                className="hover:text-[#FFFFFF] cursor-pointer"
+              >
+                {siteContent.navTracker}
+              </button>
+              {siteContent.instagramUrl && (
+                <a
+                  href={siteContent.instagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[rgba(132,124,250,0.28)] bg-[#0E0E26]/70 px-3 py-1.5 font-medium text-[#EFE0F7] hover:border-[#A9A0FF] hover:text-white transition-colors"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-3.5 w-3.5 text-[#A9A0FF]"
+                    aria-hidden="true"
+                  >
+                    <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
+                    <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                    <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
+                  </svg>
+                  <span>{siteContent.instagramHandle || 'Instagram'}</span>
+                </a>
+              )}
+            </div>
+          </div>
+        </footer>
+      </div>
+
+      {bagToast && (
+        <div
+          role="status"
+          className="fixed bottom-5 right-5 z-40 rounded-md border border-[rgba(132,124,250,0.3)] bg-[#0E0E26] px-4 py-3 text-xs font-medium text-[#F2F0FA] shadow-xl"
+        >
+          {bagToast}
+        </div>
+      )}
+
+      <ProductModal
+        product={inspectedProduct}
+        categories={storeCategories}
+        storeConfig={storeConfig}
+        siteContent={siteContent}
+        heightCm={heightCm}
+        weightKg={weightKg}
+        recommendedTopSize={sizeRecommendation.outOfRange ? undefined : sizeRecommendation.topSize}
+        recommendedBottomSize={
+          sizeRecommendation.outOfRange ? undefined : sizeRecommendation.bottomSize
+        }
+        onOpenSizingPage={openSizingPage}
+        onClose={() => setInspectedProduct(null)}
+        onAddToBag={handleAddToBag}
+      />
+
+      <CartDrawer
+        isOpen={isCartOpen}
+        onClose={() => setIsCartOpen(false)}
+        cart={cart}
+        products={products}
+        storeConfig={storeConfig}
+        siteContent={siteContent}
+        user={user}
+        onUpdateQty={handleUpdateQty}
+        onRemoveItem={handleRemoveItem}
+        onSignInGoogle={handleSignInGoogle}
+        onSubmitOrder={handleSubmitOrder}
+        onOpenTracker={() => setIsTrackerOpen(true)}
+      />
+
+      <OrderTrackerModal
+        isOpen={isTrackerOpen}
+        onClose={() => setIsTrackerOpen(false)}
+        user={user}
+        orders={combinedCustomerOrders}
+        siteContent={siteContent}
+        onSignInGoogle={handleSignInGoogle}
+      />
+    </div>
+  );
+}

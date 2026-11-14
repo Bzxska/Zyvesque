@@ -1,0 +1,270 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Helpers
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'baasankhuu.ma@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // =========================================================================
+    // Validation Blueprints
+    // =========================================================================
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+        'name', 'sku', 'category', 'price', 'description',
+        'fabricSpec', 'motifType', 'garmentType', 'sizes',
+        'stock', 'active', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'name', 'sku', 'category', 'price', 'description',
+        'fabricSpec', 'motifType', 'garmentType', 'sizes',
+        'stock', 'sizeStock', 'featured', 'displayOrder',
+        'dropTag', 'imageUrl', 'galleryUrls', 'customSizeChart', 'active', 'createdAt', 'updatedAt'
+      ])
+      && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+      && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 40 && data.sku.matches('^[A-Z0-9_\\-]+$')
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+      && data.price is number && data.price >= 0 && data.price <= 50000000
+      && data.description is string && data.description.size() >= 5 && data.description.size() <= 600
+      && data.fabricSpec is string && data.fabricSpec.size() >= 2 && data.fabricSpec.size() <= 120
+      && data.motifType is string && data.motifType in ['spike', 'chain', 'fluid', 'reticle', 'orb', 'crest']
+      && data.garmentType is string && data.garmentType in ['hoodie', 'tee', 'jacket', 'cargo', 'cap', 'beanie']
+      && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 10 && data.sizes[0] is string && data.sizes[0].size() <= 16
+      && data.stock is number && data.stock >= 0 && data.stock <= 100000
+      && (!('sizeStock' in data) || (data.sizeStock is map && data.sizeStock.size() <= 10))
+      && (!('featured' in data) || data.featured is bool)
+      && (!('displayOrder' in data) || (data.displayOrder is number && data.displayOrder >= 0 && data.displayOrder <= 10000))
+      && (!('dropTag' in data) || (data.dropTag is string && data.dropTag.size() <= 40))
+      && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 450000))
+      && (!('galleryUrls' in data) || (
+        data.galleryUrls is list && data.galleryUrls.size() <= 4 && (
+          data.galleryUrls.size() == 0 || (data.galleryUrls[0] is string && data.galleryUrls[0].size() <= 450000)
+        )
+      ))
+      && (!('customSizeChart' in data) || (
+        data.customSizeChart is map &&
+        data.customSizeChart.keys().hasAll(['mode']) &&
+        data.customSizeChart.keys().hasOnly(['mode', 'tops', 'bottoms', 'accessorySizeLabel', 'accessoryRange', 'accessoryNote']) &&
+        data.customSizeChart.mode is string &&
+        data.customSizeChart.mode in ['tops', 'bottoms', 'accessories'] &&
+        (!('tops' in data.customSizeChart) || (data.customSizeChart.tops is list && data.customSizeChart.tops.size() <= 10)) &&
+        (!('bottoms' in data.customSizeChart) || (data.customSizeChart.bottoms is list && data.customSizeChart.bottoms.size() <= 10)) &&
+        (!('accessorySizeLabel' in data.customSizeChart) || (data.customSizeChart.accessorySizeLabel is string && data.customSizeChart.accessorySizeLabel.size() <= 60)) &&
+        (!('accessoryRange' in data.customSizeChart) || (data.customSizeChart.accessoryRange is string && data.customSizeChart.accessoryRange.size() <= 60)) &&
+        (!('accessoryNote' in data.customSizeChart) || (data.customSizeChart.accessoryNote is string && data.customSizeChart.accessoryNote.size() <= 300))
+      ))
+      && data.active is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+        'orderNumber', 'userId', 'customerName', 'customerEmail', 'customerPhone',
+        'shippingAddress', 'city', 'postalCode', 'items', 'itemsCount',
+        'subtotal', 'shippingFee', 'total', 'paymentMethod',
+        'bankTransferRef', 'senderBankName', 'senderAccountName',
+        'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'orderNumber', 'userId', 'customerName', 'customerEmail', 'customerPhone',
+        'shippingAddress', 'city', 'postalCode', 'items', 'itemsCount',
+        'subtotal', 'discountAmount', 'promoCode', 'shippingFee', 'total', 'paymentMethod',
+        'bankTransferRef', 'senderBankName', 'senderAccountName',
+        'transferNote', 'status', 'stockDeducted', 'adminNotes', 'verifiedBy', 'createdAt', 'updatedAt'
+      ])
+      && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 32 && data.orderNumber.matches('^[A-Z0-9\\-]+$')
+      && isValidId(data.userId)
+      && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
+      && data.customerEmail is string && data.customerEmail.size() >= 5 && data.customerEmail.size() <= 150
+      && data.customerPhone is string && data.customerPhone.size() >= 5 && data.customerPhone.size() <= 40
+      && data.shippingAddress is string && data.shippingAddress.size() >= 5 && data.shippingAddress.size() <= 300
+      && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+      && data.postalCode is string && data.postalCode.size() >= 2 && data.postalCode.size() <= 24
+      && data.items is list && data.items.size() >= 1 && data.items.size() <= 15 && data.items[0] is map
+      && data.itemsCount is number && data.itemsCount >= 1 && data.itemsCount <= 100
+      && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000000
+      && (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 500000000))
+      && (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() >= 1 && data.promoCode.size() <= 32))
+      && data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 5000000
+      && data.total is number && data.total >= 0 && data.total <= 505000000
+      && data.paymentMethod is string && data.paymentMethod == 'bank_transfer'
+      && data.bankTransferRef is string && data.bankTransferRef.size() >= 3 && data.bankTransferRef.size() <= 80
+      && data.senderBankName is string && data.senderBankName.size() >= 2 && data.senderBankName.size() <= 100
+      && data.senderAccountName is string && data.senderAccountName.size() >= 2 && data.senderAccountName.size() <= 100
+      && (!('transferNote' in data) || (data.transferNote is string && data.transferNote.size() <= 300))
+      && data.status is string && data.status in ['pending_verification', 'verified', 'shipped', 'cancelled']
+      && (!('stockDeducted' in data) || data.stockDeducted is bool)
+      && (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 300))
+      && (!('verifiedBy' in data) || (data.verifiedBy is string && data.verifiedBy.size() <= 150))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidStoreConfig(data) {
+      return data.keys().hasAll([
+        'bankName', 'accountHolder', 'accountNumber',
+        'transferInstructions', 'currency', 'freeShippingThreshold',
+        'flatShippingFee', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'bankName', 'accountHolder', 'accountNumber',
+        'transferInstructions', 'currency', 'freeShippingThreshold',
+        'flatShippingFee', 'categories', 'promoCodes', 'sizeCharts', 'siteContent', 'updatedAt'
+      ])
+      && data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 100
+      && data.accountHolder is string && data.accountHolder.size() >= 2 && data.accountHolder.size() <= 120
+      && data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 64
+      && data.transferInstructions is string && data.transferInstructions.size() >= 5 && data.transferInstructions.size() <= 400
+      && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
+      && data.freeShippingThreshold is number && data.freeShippingThreshold >= 0 && data.freeShippingThreshold <= 50000000
+      && data.flatShippingFee is number && data.flatShippingFee >= 0 && data.flatShippingFee <= 1000000
+      && (!('categories' in data) || (
+        data.categories is list && data.categories.size() <= 20 && (
+          data.categories.size() == 0 || (
+            data.categories[0] is map
+            && data.categories[0].keys().hasAll(['id', 'label'])
+            && data.categories[0].keys().hasOnly(['id', 'label'])
+            && data.categories[0].id is string && data.categories[0].id.size() >= 1 && data.categories[0].id.size() <= 40
+            && data.categories[0].label is string && data.categories[0].label.size() >= 1 && data.categories[0].label.size() <= 60
+          )
+        )
+      ))
+      && (!('promoCodes' in data) || (
+        data.promoCodes is list && data.promoCodes.size() <= 20 && (
+          data.promoCodes.size() == 0 || (
+            data.promoCodes[0] is map
+            && data.promoCodes[0].keys().hasAll(['code', 'type', 'value', 'active'])
+            && data.promoCodes[0].keys().hasOnly(['code', 'type', 'value', 'minSubtotal', 'active'])
+            && data.promoCodes[0].code is string && data.promoCodes[0].code.size() >= 2 && data.promoCodes[0].code.size() <= 32
+            && data.promoCodes[0].type in ['percent', 'fixed']
+            && data.promoCodes[0].value is number && data.promoCodes[0].value >= 0 && data.promoCodes[0].value <= 50000000
+            && (!('minSubtotal' in data.promoCodes[0]) || (data.promoCodes[0].minSubtotal is number && data.promoCodes[0].minSubtotal >= 0 && data.promoCodes[0].minSubtotal <= 50000000))
+            && data.promoCodes[0].active is bool
+          )
+        )
+      ))
+      && (!('sizeCharts' in data) || (data.sizeCharts is map && data.sizeCharts.size() <= 10))
+      && (!('siteContent' in data) || (data.siteContent is map && data.siteContent.size() <= 160))
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'addedAt'])
+      && data.keys().hasOnly(['email', 'role', 'addedAt'])
+      && data.email is string && data.email.size() >= 5 && data.email.size() <= 150
+      && data.role is string && data.role in ['admin', 'owner']
+      && data.addedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create: if isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(productId)
+        && isValidProduct(incoming())
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isVerifiedUser() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending_verification'
+        && (!('stockDeducted' in incoming()) || incoming().stockDeducted == false)
+        && !('verifiedBy' in incoming())
+        && !('adminNotes' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().userId == existing().userId
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().userId == request.auth.uid
+            && existing().status == 'pending_verification'
+            && incoming().status == 'pending_verification'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'bankTransferRef', 'senderBankName', 'senderAccountName', 'transferNote', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    match /storeConfig/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if false;
+      allow create, update: if isValidId(configId)
+        && isValidStoreConfig(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isVerifiedUser() && (
+        request.auth.uid == adminId || isAdmin()
+      );
+      allow list: if isAdmin();
+      allow create, update: if isValidId(adminId)
+        && isValidAdminUser(incoming())
+        && incoming().addedAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+  }
+}
