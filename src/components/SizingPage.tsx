@@ -11,6 +11,7 @@ import {
   resolveStoreSizeCharts,
 } from '../utils/storeLogic';
 import { MotifRenderer } from './ChromeMotifs';
+import { EditableText } from './VisualTextEditor';
 
 type ChartTab = 'product' | 'tops' | 'tees' | 'bottoms' | 'accessories';
 
@@ -129,41 +130,51 @@ export const SizingPage: React.FC<SizingPageProps> = ({
           className="inline-flex items-center gap-2 text-xs font-medium text-[#A4A4C8] hover:text-[#FFFFFF] transition-colors cursor-pointer"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{siteContent.sizingBackHomeLabel}</span>
+          <EditableText field="sizingBackHomeLabel" />
         </button>
-        <span className="font-mono-data text-xs text-[#A9A0FF]">
-          {siteContent.sizingBadge}
-        </span>
+        <EditableText
+          field="sizingBadge"
+          className="font-mono-data text-xs text-[#A9A0FF]"
+        />
       </div>
 
       {/* Page Header */}
       <div className="border-b border-[rgba(132,124,250,0.2)] pb-6">
         <div className="flex items-center gap-3">
-          <p className="font-pixel text-[11px] tracking-[0.14em] text-[#A9A0FF]">
-            {siteContent.sizingKicker}
-          </p>
+          <EditableText
+            as="p"
+            field="sizingKicker"
+            className="font-pixel text-[11px] tracking-[0.14em] text-[#A9A0FF]"
+          />
           <div className="checker-strip h-2 w-12 opacity-65" aria-hidden="true" />
         </div>
         <h1 className="font-display mt-2 text-4xl font-semibold text-[#F2F0FA] sm:text-5xl">
-          {siteContent.sizingTitle}{' '}
-          <span className="font-display italic font-semibold text-[#EFE0F7]">
-            {siteContent.sizingScript}
-          </span>
+          <EditableText field="sizingTitle" />{' '}
+          <EditableText
+            field="sizingScript"
+            className="font-display italic font-semibold text-[#EFE0F7]"
+          />
         </h1>
-        <p className="mt-2 max-w-2xl text-sm text-[#A4A4C8]">
-          {siteContent.sizingSubtitle}
-        </p>
+        <EditableText
+          as="p"
+          field="sizingSubtitle"
+          className="mt-2 max-w-2xl text-sm text-[#A4A4C8]"
+        />
       </div>
 
       {/* Height, Weight & Clothing Piece Selector */}
       <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="reticle-frame cosmic-glass rounded-md border border-[rgba(132,124,250,0.24)] p-6 lg:col-span-7">
-          <h2 className="text-base font-semibold text-[#F2F0FA]">
-            {siteContent.sizingCalcTitle}
-          </h2>
-          <p className="mt-1 text-xs text-[#9B9BC2]">
-            {siteContent.sizingCalcSubtitle}
-          </p>
+          <EditableText
+            as="h2"
+            field="sizingCalcTitle"
+            className="text-base font-semibold text-[#F2F0FA]"
+          />
+          <EditableText
+            as="p"
+            field="sizingCalcSubtitle"
+            className="mt-1 text-xs text-[#9B9BC2]"
+          />
 
           <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
             {/* Height Input */}
@@ -174,7 +185,7 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                   className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F2F0FA]"
                 >
                   <Ruler className="h-3.5 w-3.5 text-[#A9A0FF]" aria-hidden="true" />
-                  <span>{siteContent.sizingHeightLabel}</span>
+                  <EditableText field="sizingHeightLabel" />
                 </label>
                 <span className="font-mono-data text-sm font-semibold text-[#A9A0FF]">
                   {heightCm} см
@@ -213,7 +224,7 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                   className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F2F0FA]"
                 >
                   <Scale className="h-3.5 w-3.5 text-[#A9A0FF]" aria-hidden="true" />
-                  <span>{siteContent.sizingWeightLabel}</span>
+                  <EditableText field="sizingWeightLabel" />
                 </label>
                 <span className="font-mono-data text-sm font-semibold text-[#A9A0FF]">
                   {weightKg} кг
@@ -248,9 +259,11 @@ export const SizingPage: React.FC<SizingPageProps> = ({
           {/* Clothing Piece Selector */}
           <div className="mt-6">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-[#F2F0FA]">
-                {siteContent.sizingGarmentPickTitle}
-              </p>
+              <EditableText
+                as="p"
+                field="sizingGarmentPickTitle"
+                className="text-xs font-medium text-[#F2F0FA]"
+              />
               <span className="text-[11px] text-[#9B9BC2]">
                 {activeProducts.length} загвар
               </span>
@@ -317,9 +330,11 @@ export const SizingPage: React.FC<SizingPageProps> = ({
           <div>
             <div className="flex items-center gap-2 text-[#A9A0FF]">
               <Sparkles className="h-4 w-4" aria-hidden="true" />
-              <p className="font-pixel text-[10px] tracking-[0.14em]">
-                {siteContent.sizingResultKicker}
-              </p>
+              <EditableText
+                as="p"
+                field="sizingResultKicker"
+                className="font-pixel text-[10px] tracking-[0.14em]"
+              />
             </div>
 
             {selectedProduct && (
@@ -374,7 +389,11 @@ export const SizingPage: React.FC<SizingPageProps> = ({
               </div>
             ) : (
               <div className="mt-4 rounded-md border border-[rgba(132,124,250,0.28)] bg-[#09081B] p-5 text-center">
-                <p className="text-[11px] text-[#9B9BC2]">{siteContent.sizingResultLabel}</p>
+                <EditableText
+                  as="p"
+                  field="sizingResultLabel"
+                  className="text-[11px] text-[#9B9BC2]"
+                />
                 <p
                   data-testid="recommended-product-size"
                   className="font-display mt-2 bg-gradient-to-b from-[#FFFFFF] via-[#ECE9FF] to-[#8E82FA] bg-clip-text text-6xl font-bold text-transparent"
@@ -469,105 +488,115 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                     onClick={() => onInspectProduct(selectedProduct)}
                     className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-[rgba(132,124,250,0.26)] px-4 py-2.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] transition-colors cursor-pointer"
                   >
-                    <span>{siteContent.sizingInspectBtn}</span>
+                    <EditableText field="sizingInspectBtn" />
                     <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 )}
               </>
-            ) : selectedProduct ? (
-              <>
-                <button
-                  type="button"
-                  disabled={recommendedStock <= 0}
-                  onClick={() => onAddToBag(selectedProduct, productMatch.recommendedSize)}
-                  className="font-pixel inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-5 py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] disabled:cursor-not-allowed disabled:opacity-40 transition-all cursor-pointer"
-                >
-                  <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {recommendedStock > 0
-                      ? `${productMatch.recommendedSize} ${siteContent.sizingAddSizeCtaSuffix}`
-                      : `${productMatch.recommendedSize} · ${siteContent.productOutOfStockLabel}`}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onInspectProduct(selectedProduct)}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-[rgba(132,124,250,0.26)] px-4 py-2.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] transition-colors cursor-pointer"
-                >
-                  <span>{siteContent.sizingInspectBtn}</span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={onOpenCollectionPage}
-                className="font-pixel inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-5 py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] transition-all cursor-pointer"
-              >
-                <span>{siteContent.heroPrimaryCta}</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </div>
+        ) : selectedProduct ? (
+          <>
+            <button
+              type="button"
+              disabled={recommendedStock <= 0}
+              onClick={() => onAddToBag(selectedProduct, productMatch.recommendedSize)}
+              className="font-pixel inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-5 py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] disabled:cursor-not-allowed disabled:opacity-40 transition-all cursor-pointer"
+            >
+              <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {recommendedStock > 0 ? (
+                  <>
+                    {productMatch.recommendedSize} <EditableText field="sizingAddSizeCtaSuffix" />
+                  </>
+                ) : (
+                  <>
+                    {productMatch.recommendedSize} · <EditableText field="productOutOfStockLabel" />
+                  </>
+                )}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onInspectProduct(selectedProduct)}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-[rgba(132,124,250,0.26)] px-4 py-2.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] transition-colors cursor-pointer"
+            >
+              <EditableText field="sizingInspectBtn" />
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenCollectionPage}
+            className="font-pixel inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-5 py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] transition-all cursor-pointer"
+          >
+            <EditableText field="heroPrimaryCta" />
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    </div>
+  </div>
+
+  {/* Size Options & Measurement Table */}
+  <div className="mt-12 rounded-md border border-[rgba(132,124,250,0.22)] bg-[#09081B] p-6">
+    <div className="flex flex-col justify-between gap-4 border-b border-[rgba(132,124,250,0.16)] pb-5 sm:flex-row sm:items-end">
+      <div>
+        <EditableText
+          as="p"
+          field="sizingChartKicker"
+          className="font-pixel text-[10px] tracking-[0.14em] text-[#A9A0FF]"
+        />
+        <EditableText
+          as="h2"
+          field="sizingChartTitle"
+          className="font-display mt-1.5 text-2xl font-semibold text-[#F2F0FA]"
+        />
       </div>
 
-      {/* Size Options & Measurement Table */}
-      <div className="mt-12 rounded-md border border-[rgba(132,124,250,0.22)] bg-[#09081B] p-6">
-        <div className="flex flex-col justify-between gap-4 border-b border-[rgba(132,124,250,0.16)] pb-5 sm:flex-row sm:items-end">
-          <div>
-            <p className="font-pixel text-[10px] tracking-[0.14em] text-[#A9A0FF]">
-              {siteContent.sizingChartKicker}
-            </p>
-            <h2 className="font-display mt-1.5 text-2xl font-semibold text-[#F2F0FA]">
-              {siteContent.sizingChartTitle}
-            </h2>
-          </div>
-
-          <div
-            role="tablist"
-            aria-label="Хэмжээний хүснэгт сонгох"
-            className="cosmic-panel flex flex-wrap gap-1 rounded-md border border-[rgba(132,124,250,0.22)] p-1"
+      <div
+        role="tablist"
+        aria-label="Хэмжээний хүснэгт сонгох"
+        className="cosmic-panel flex flex-wrap gap-1 rounded-md border border-[rgba(132,124,250,0.22)] p-1"
+      >
+        {selectedProductChart?.isCustom && selectedProduct && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={chartTab === 'product'}
+            onClick={() => setChartTab('product')}
+            className={`rounded px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              chartTab === 'product'
+                ? 'bg-[#8E82FA] text-[#04030D]'
+                : 'text-[#EFE0F7] hover:text-[#FFFFFF]'
+            }`}
           >
-            {selectedProductChart?.isCustom && selectedProduct && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={chartTab === 'product'}
-                onClick={() => setChartTab('product')}
-                className={`rounded px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                  chartTab === 'product'
-                    ? 'bg-[#8E82FA] text-[#04030D]'
-                    : 'text-[#EFE0F7] hover:text-[#FFFFFF]'
-                }`}
-              >
-                {selectedProduct.name} (Тусгай)
-              </button>
-            )}
-            {(
-              [
-                ['tops', siteContent.sizingTabTops],
-                ['tees', siteContent.sizingTabTees],
-                ['bottoms', siteContent.sizingTabBottoms],
-                ['accessories', siteContent.sizingTabAccessories],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={chartTab === id}
-                onClick={() => setChartTab(id)}
-                className={`rounded px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                  chartTab === id
-                    ? 'bg-[#8E82FA] text-[#04030D]'
-                    : 'text-[#A4A4C8] hover:text-[#FFFFFF]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+            {selectedProduct.name} (Тусгай)
+          </button>
+        )}
+        {(
+          [
+            ['tops', 'sizingTabTops'],
+            ['tees', 'sizingTabTees'],
+            ['bottoms', 'sizingTabBottoms'],
+            ['accessories', 'sizingTabAccessories'],
+          ] as const
+        ).map(([id, fieldKey]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={chartTab === id}
+            onClick={() => setChartTab(id)}
+            className={`rounded px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              chartTab === id
+                ? 'bg-[#8E82FA] text-[#04030D]'
+                : 'text-[#A4A4C8] hover:text-[#FFFFFF]'
+            }`}
+          >
+            <EditableText field={fieldKey} />
+          </button>
+        ))}
+      </div>
         </div>
 
         {(chartTab === 'tops' || chartTab === 'tees' || showingCustomTops) && (

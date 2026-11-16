@@ -9,6 +9,7 @@ import {
   ReticleCrest,
   WireframeEyeGlyph,
 } from './ChromeMotifs';
+import { EditableText, useVisualEditor } from './VisualTextEditor';
 
 interface LookbookSectionProps {
   siteContent: SiteContent;
@@ -19,6 +20,8 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
   siteContent,
   storeConfig,
 }) => {
+  const { isEditMode } = useVisualEditor();
+
   return (
     <section
       id="lookbook"
@@ -28,28 +31,37 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
         <div className="grid grid-cols-1 gap-10 lg:grid-cols-12">
           {/* Left: Editable Buying Guide Steps */}
           <div className="lg:col-span-5">
-            <p className="font-pixel text-[11px] tracking-[0.14em] text-[#C6C0FF]">
-              {siteContent.lookbookKicker}
-            </p>
+            <EditableText
+              as="p"
+              field="lookbookKicker"
+              className="font-pixel text-[11px] tracking-[0.14em] text-[#C6C0FF]"
+            />
             <h2 className="font-display text-balance mt-3 text-3xl font-semibold text-[#F2F0FA]">
-              {siteContent.lookbookTitle}{' '}
-              <span className="font-display italic font-semibold text-[#EFE0F7]">
-                {siteContent.lookbookScript}
-              </span>
+              <EditableText field="lookbookTitle" />{' '}
+              <EditableText
+                field="lookbookScript"
+                className="font-display italic font-semibold text-[#EFE0F7]"
+              />
             </h2>
-            <p className="mt-4 text-sm leading-relaxed text-[#A4A4C8]">
-              {siteContent.lookbookIntro}
-            </p>
+            <EditableText
+              as="p"
+              field="lookbookIntro"
+              className="mt-4 text-sm leading-relaxed text-[#A4A4C8]"
+            />
 
             {/* Visual Sculptural Chrome Composition with Rural Delivery Notice */}
             <div className="reticle-frame cosmic-glass relative mt-7 flex min-h-[260px] flex-col items-center justify-between overflow-hidden rounded-md border border-[rgba(132,124,250,0.22)] bg-[radial-gradient(circle_at_50%_54%,rgba(88,72,242,0.24),rgba(7,6,22,0.88)_72%)] px-6 pt-4 pb-6">
               {/* Top notice */}
-              <div className="relative z-10 flex w-full items-center justify-center gap-2 border-b border-[rgba(132,124,250,0.16)] pb-3">
-                <Truck className="h-3.5 w-3.5 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
-                <p className="text-xs font-semibold tracking-wide text-[#EFE0F7]">
-                  Орон нутаг руу хүргэлттэй
-                </p>
-              </div>
+              {(isEditMode || siteContent.lookbookRuralNotice.trim().length > 0) && (
+                <div className="relative z-10 flex w-full items-center justify-center gap-2 border-b border-[rgba(132,124,250,0.16)] pb-3">
+                  <Truck className="h-3.5 w-3.5 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
+                  <EditableText
+                    as="p"
+                    field="lookbookRuralNotice"
+                    className="text-xs font-semibold tracking-wide text-[#EFE0F7]"
+                  />
+                </div>
+              )}
 
               {/* Subtle perspective wireframe grid floor */}
               <div aria-hidden="true" className="y2k-perspective-grid pointer-events-none absolute inset-x-0 bottom-0 h-28 opacity-25" />
@@ -137,48 +149,57 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
             {/* Step 02 Featured Card: Bank Transfer + Name & Phone Memo */}
             <div className="cosmic-glass col-span-12 flex flex-col justify-between rounded-md border border-[rgba(132,124,250,0.28)] p-6 sm:col-span-7">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]">
-                  {siteContent.guideStep2Badge}
-                </span>
+                <EditableText
+                  field="guideStep2Badge"
+                  className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]"
+                />
                 <Landmark className="h-4 w-4 text-[#A9A0FF]" aria-hidden="true" />
               </div>
 
               <div className="my-5 space-y-3">
                 <div className="rounded border border-[rgba(132,124,250,0.22)] bg-[#060616]/90 p-3.5 text-xs">
                   <div className="flex items-center justify-between text-[#9B9BC2]">
-                    <span>{siteContent.guideStep2BankLabel}</span>
+                    <EditableText field="guideStep2BankLabel" />
                     <span className="font-semibold text-[#F2F0FA]">{storeConfig.bankName}</span>
                   </div>
                   <div className="mt-2 flex items-center justify-between text-[#9B9BC2]">
-                    <span>{siteContent.guideStep2AccountLabel}</span>
+                    <EditableText field="guideStep2AccountLabel" />
                     <span className="font-mono-data font-semibold text-[#A9A0FF]">
                       {storeConfig.accountNumber}
                     </span>
                   </div>
                   <div className="mt-2 flex items-center justify-between text-[#9B9BC2]">
-                    <span>{siteContent.guideStep2HolderLabel}</span>
+                    <EditableText field="guideStep2HolderLabel" />
                     <span className="font-medium text-[#F2F0FA]">{storeConfig.accountHolder}</span>
                   </div>
                 </div>
 
                 <div className="rounded border border-amber-400/35 bg-amber-500/10 p-3.5">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-300">
-                    {siteContent.guideStep2MemoTitle}
-                  </p>
+                  <EditableText
+                    as="p"
+                    field="guideStep2MemoTitle"
+                    className="text-[10px] font-semibold uppercase tracking-wider text-amber-300"
+                  />
                   <div className="mt-2 flex items-center justify-between rounded border border-amber-400/25 bg-[#050512]/85 px-3 py-2">
-                    <span className="font-mono-data text-xs font-semibold text-[#F2F0FA]">
-                      {siteContent.guideStep2MemoExample}
-                    </span>
+                    <EditableText
+                      field="guideStep2MemoExample"
+                      className="font-mono-data text-xs font-semibold text-[#F2F0FA]"
+                    />
                   </div>
-                  <p className="mt-2 text-[11px] leading-relaxed text-amber-100/80">
-                    {siteContent.guideStep2MemoHint}
-                  </p>
+                  <EditableText
+                    as="p"
+                    field="guideStep2MemoHint"
+                    className="mt-2 text-[11px] leading-relaxed text-amber-100/80"
+                  />
                 </div>
               </div>
 
               <div className="flex items-center justify-between border-t border-[rgba(132,124,250,0.18)] pt-3 text-xs">
-                <span className="font-medium text-[#F2F0FA]">{siteContent.guideStep2FooterLeft}</span>
-                <span className="font-mono-data text-[#A9A0FF]">{siteContent.guideStep2FooterRight}</span>
+                <EditableText field="guideStep2FooterLeft" className="font-medium text-[#F2F0FA]" />
+                <EditableText
+                  field="guideStep2FooterRight"
+                  className="font-mono-data text-[#A9A0FF]"
+                />
               </div>
             </div>
 
@@ -187,16 +208,19 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
               {/* Step 01: Pick Product & Size */}
               <div className="cosmic-panel flex flex-col justify-between rounded-md border border-[rgba(132,124,250,0.22)] p-5">
                 <div className="flex items-center justify-between">
-                  <span className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]">
-                    {siteContent.guideStep1Badge}
-                  </span>
+                  <EditableText
+                    field="guideStep1Badge"
+                    className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]"
+                  />
                   <ShoppingBag className="h-4 w-4 text-[#A9A0FF]" aria-hidden="true" />
                 </div>
 
                 <div className="my-3">
-                  <p className="font-display text-base font-semibold text-[#F2F0FA]">
-                    {siteContent.guideStep1CardTitle}
-                  </p>
+                  <EditableText
+                    as="p"
+                    field="guideStep1CardTitle"
+                    className="font-display text-base font-semibold text-[#F2F0FA]"
+                  />
                   <div className="mt-2.5 flex items-center gap-1.5">
                     {['S', 'M', 'L', 'XL'].map((size) => (
                       <span
@@ -213,17 +237,20 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
                   </div>
                 </div>
 
-                <p className="text-[11px] leading-relaxed text-[#A4A4C8]">
-                  {siteContent.guideStep1CardNote}
-                </p>
+                <EditableText
+                  as="p"
+                  field="guideStep1CardNote"
+                  className="text-[11px] leading-relaxed text-[#A4A4C8]"
+                />
               </div>
 
               {/* Step 03: Verify & Dispatch */}
               <div className="cosmic-panel flex flex-col justify-between rounded-md border border-[rgba(132,124,250,0.22)] p-5">
                 <div className="flex items-center justify-between">
-                  <span className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]">
-                    {siteContent.guideStep3Badge}
-                  </span>
+                  <EditableText
+                    field="guideStep3Badge"
+                    className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]"
+                  />
                   <Truck className="h-4 w-4 text-[#A9A0FF]" aria-hidden="true" />
                 </div>
 
@@ -232,19 +259,21 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
                     <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
                       <Check className="h-3 w-3" aria-hidden="true" />
                     </span>
-                    <span>{siteContent.guideStep3Check1}</span>
+                    <EditableText field="guideStep3Check1" />
                   </div>
                   <div className="flex items-center gap-2 text-xs text-[#E2E0F5]">
                     <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#8E82FA]/20 text-[#C6C0FF]">
                       <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                     </span>
-                    <span>{siteContent.guideStep3Check2}</span>
+                    <EditableText field="guideStep3Check2" />
                   </div>
                 </div>
 
-                <p className="text-[11px] leading-relaxed text-[#A4A4C8]">
-                  {siteContent.guideStep3CardNote}
-                </p>
+                <EditableText
+                  as="p"
+                  field="guideStep3CardNote"
+                  className="text-[11px] leading-relaxed text-[#A4A4C8]"
+                />
               </div>
             </div>
           </div>
@@ -258,38 +287,52 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(132,124,250,0.16)] pb-4">
             <div className="flex items-center gap-2.5">
               <ShieldAlert className="h-4 w-4 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
-              <h3 className="font-display text-xl font-semibold text-[#F2F0FA]">
-                {siteContent.noRefundPolicyTitle}
-              </h3>
+              <EditableText
+                as="h3"
+                field="noRefundPolicyTitle"
+                className="font-display text-xl font-semibold text-[#F2F0FA]"
+              />
             </div>
           </div>
 
           <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-3">
             <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
-              <h4 className="text-xs font-semibold text-[#EFE0F7]">
-                {siteContent.returnPolicyEligibilityTitle}
-              </h4>
-              <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]">
-                {siteContent.returnPolicyEligibilityBody}
-              </p>
+              <EditableText
+                as="h4"
+                field="returnPolicyEligibilityTitle"
+                className="text-xs font-semibold text-[#EFE0F7]"
+              />
+              <EditableText
+                as="p"
+                field="returnPolicyEligibilityBody"
+                className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]"
+              />
             </div>
 
             <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
-              <h4 className="text-xs font-semibold text-[#EFE0F7]">
-                {siteContent.returnPolicyNonReturnableTitle}
-              </h4>
-              <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]">
-                {siteContent.returnPolicyNonReturnableBody}
-              </p>
+              <EditableText
+                as="h4"
+                field="returnPolicyNonReturnableTitle"
+                className="text-xs font-semibold text-[#EFE0F7]"
+              />
+              <EditableText
+                as="p"
+                field="returnPolicyNonReturnableBody"
+                className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]"
+              />
             </div>
 
             <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
-              <h4 className="text-xs font-semibold text-[#EFE0F7]">
-                {siteContent.returnPolicyContactTitle}
-              </h4>
-              <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]">
-                {siteContent.returnPolicyContactBody}
-              </p>
+              <EditableText
+                as="h4"
+                field="returnPolicyContactTitle"
+                className="text-xs font-semibold text-[#EFE0F7]"
+              />
+              <EditableText
+                as="p"
+                field="returnPolicyContactBody"
+                className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]"
+              />
             </div>
           </div>
         </div>

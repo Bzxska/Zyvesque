@@ -2,6 +2,7 @@ import React from 'react';
 import { ShoppingBag } from 'lucide-react';
 import type { SiteContent } from '../types/store';
 import { ZyvesqueNavbarLogo } from './ChromeMotifs';
+import { EditableText } from './VisualTextEditor';
 
 interface HeaderProps {
   currentView: 'store' | 'collection' | 'sizing';
@@ -53,7 +54,7 @@ export const Header: React.FC<HeaderProps> = ({
                 : 'hover:text-[#FFFFFF]'
             }`}
           >
-            {siteContent.navCollection}
+            <EditableText field="navCollection" />
           </button>
           <button
             type="button"
@@ -65,14 +66,14 @@ export const Header: React.FC<HeaderProps> = ({
                 : 'hover:text-[#FFFFFF]'
             }`}
           >
-            {siteContent.navSizing}
+            <EditableText field="navSizing" />
           </button>
           <button
             type="button"
             onClick={onOpenTracker}
             className="hover:text-[#FFFFFF] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8E82FA]"
           >
-            {siteContent.navTracker}
+            <EditableText field="navTracker" />
           </button>
         </nav>
 
@@ -85,7 +86,7 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <ShoppingBag className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
             <span className="hidden tabular-nums md:inline">
-              {siteContent.navCartLabel} ({cartCount})
+              <EditableText field="navCartLabel" /> ({cartCount})
             </span>
             {cartCount > 0 && (
               <span className="tabular-nums absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#04030D] px-1 text-[10px] font-bold text-[#EFE0F7] ring-1 ring-[#A9A0FF] md:hidden">

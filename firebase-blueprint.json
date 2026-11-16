@@ -343,6 +343,18 @@
           "type": "object",
           "description": "Editable storefront text overrides keyed by UI field."
         },
+        "textOffsets": {
+          "type": "object",
+          "description": "Per-field visual X/Y pixel offsets for repositioned storefront text elements."
+        },
+        "textStyles": {
+          "type": "object",
+          "description": "Per-field font family and font size overrides for storefront text elements."
+        },
+        "customTexts": {
+          "type": "array",
+          "description": "Admin-created custom text blocks placed freely on storefront views (max 30)."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",

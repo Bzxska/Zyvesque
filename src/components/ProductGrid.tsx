@@ -9,6 +9,7 @@ import {
   isProductOutOfStock,
 } from '../utils/storeLogic';
 import { GarmentVisual } from './GarmentVisual';
+import { EditableText } from './VisualTextEditor';
 
 interface ProductGridProps {
   products: Product[];
@@ -37,16 +38,19 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
       <div className="flex flex-col justify-between gap-6 border-b border-[rgba(132,124,250,0.18)] pb-6 sm:flex-row sm:items-end">
         <div>
           <div className="flex items-center gap-3">
-            <p className="font-pixel text-[11px] tracking-[0.14em] text-[#A9A0FF]">
-              {siteContent.featuredKicker}
-            </p>
+            <EditableText
+              as="p"
+              field="featuredKicker"
+              className="font-pixel text-[11px] tracking-[0.14em] text-[#A9A0FF]"
+            />
             <div className="checker-strip h-2 w-12 opacity-65" aria-hidden="true" />
           </div>
           <h2 className="font-display mt-2 text-3xl font-semibold text-[#F2F0FA]">
-            {siteContent.featuredTitle}{' '}
-            <span className="font-display italic font-semibold text-[#EFE0F7]">
-              {siteContent.featuredScript}
-            </span>
+            <EditableText field="featuredTitle" />{' '}
+            <EditableText
+              field="featuredScript"
+              className="font-display italic font-semibold text-[#EFE0F7]"
+            />
           </h2>
         </div>
 
@@ -56,7 +60,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
           className="cosmic-panel inline-flex items-center gap-2 self-start rounded-md border border-[rgba(132,124,250,0.3)] px-4 py-2.5 text-xs font-semibold text-[#F2F0FA] hover:border-[#A9A0FF] hover:text-[#FFFFFF] transition-colors whitespace-nowrap shrink-0 cursor-pointer sm:self-auto"
         >
           <span>
-            {siteContent.featuredViewAllLabel} ({totalCatalogCount})
+            <EditableText field="featuredViewAllLabel" /> ({totalCatalogCount})
           </span>
           <ArrowRight className="h-3.5 w-3.5 text-[#A9A0FF]" aria-hidden="true" />
         </button>
@@ -115,9 +119,13 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
                       {formatCurrency(product.price)}
                     </p>
                     <p className="text-[11px] text-[#9B9BC2]">
-                      {outOfStock
-                        ? siteContent.productOutOfStockLabel
-                        : `${totalStock} ${siteContent.productStockLeftSuffix}`}
+                      {outOfStock ? (
+                        <EditableText field="productOutOfStockLabel" />
+                      ) : (
+                        <>
+                          {totalStock} <EditableText field="productStockLeftSuffix" />
+                        </>
+                      )}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -126,7 +134,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
                       onClick={() => onInspectProduct(product)}
                       className="rounded border border-[rgba(132,124,250,0.24)] px-3 py-1.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      {siteContent.productDetailBtn}
+                      <EditableText field="productDetailBtn" />
                     </button>
                     <button
                       type="button"
@@ -134,7 +142,11 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
                       onClick={() => onQuickAdd(product)}
                       className="rounded bg-[#8E82FA] px-3.5 py-1.5 text-xs font-semibold text-[#04030D] hover:bg-[#B8B0FF] disabled:cursor-not-allowed disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      {outOfStock ? siteContent.productOutOfStockLabel : siteContent.productAddBtn}
+                      {outOfStock ? (
+                        <EditableText field="productOutOfStockLabel" />
+                      ) : (
+                        <EditableText field="productAddBtn" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -152,8 +164,8 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
             className="font-pixel inline-flex items-center gap-2.5 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-6 py-3 text-xs tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span>
-              {siteContent.featuredRemainingPrefix} {remainingCount}{' '}
-              {siteContent.featuredRemainingSuffix}
+              <EditableText field="featuredRemainingPrefix" /> {remainingCount}{' '}
+              <EditableText field="featuredRemainingSuffix" />
             </span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>

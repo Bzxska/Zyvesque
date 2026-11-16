@@ -8,6 +8,7 @@ import {
   WireframeEyeGlyph,
   ZyvesqueWordmark,
 } from './ChromeMotifs';
+import { EditableText, useVisualEditor } from './VisualTextEditor';
 
 interface HeroSectionProps {
   siteContent: SiteContent;
@@ -18,6 +19,8 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   siteContent,
   onExploreCollection,
 }) => {
+  const { isEditMode } = useVisualEditor();
+
   return (
     <section className="relative overflow-hidden border-b border-[rgba(132,124,250,0.18)] bg-transparent">
       {/* Ambient Radial Spotlight Centered Behind the Monument */}
@@ -29,11 +32,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       <div className="relative mx-auto max-w-[1160px] px-6 pt-10 pb-8 sm:pt-12 sm:pb-10 lg:pt-14 lg:pb-10">
         <div className="mx-auto flex flex-col items-center text-center">
           {/* Top Release Pill */}
-          <div className="enter-fade enter-stagger-1 cosmic-glass mb-6 inline-flex items-center gap-2.5 rounded-full border border-[rgba(132,124,250,0.32)] px-4 py-1.5 text-[11px] tracking-[0.14em] text-[#EFE0F7]">
-            <WireframeEyeGlyph className="h-3.5 w-6 text-[#A9A0FF]" />
-            <span className="font-pixel uppercase">{siteContent.heroRightLabel}</span>
-            <WireframeEyeGlyph className="h-3.5 w-6 text-[#A9A0FF]" />
-          </div>
+          {(isEditMode || siteContent.heroRightLabel.trim().length > 0) && (
+            <div className="enter-fade enter-stagger-1 cosmic-glass mb-6 inline-flex items-center gap-2.5 rounded-full border border-[rgba(132,124,250,0.32)] px-4 py-1.5 text-[11px] tracking-[0.14em] text-[#EFE0F7]">
+              <WireframeEyeGlyph className="h-3.5 w-6 text-[#A9A0FF]" />
+              <EditableText field="heroRightLabel" className="font-pixel uppercase" />
+              <WireframeEyeGlyph className="h-3.5 w-6 text-[#A9A0FF]" />
+            </div>
+          )}
 
           {/* Centered Cosmic Orbital Emblem & Wordmark */}
           <div className="enter-emblem enter-stagger-1 relative flex w-full max-w-[760px] items-center justify-center">
@@ -99,9 +104,10 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 <ZyvesqueWordmark className="h-auto w-full max-w-[320px] drop-shadow-[0_12px_34px_rgba(74,58,240,0.55)] sm:max-w-[380px]" />
                 <div className="mt-1.5 flex items-center gap-3">
                   <div className="checker-strip h-2 w-12 opacity-75" aria-hidden="true" />
-                  <span className="font-mono-data text-[11px] tracking-[0.18em] text-[#C6C0FF]">
-                    {siteContent.heroShowcaseFooter}
-                  </span>
+                  <EditableText
+                    field="heroShowcaseFooter"
+                    className="font-mono-data text-[11px] tracking-[0.18em] text-[#C6C0FF]"
+                  />
                   <div className="checker-strip h-2 w-12 opacity-75" aria-hidden="true" />
                 </div>
               </div>
@@ -118,19 +124,20 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
           {/* Centered Display Headline */}
           <h1 className="enter-fade enter-stagger-2 font-display text-balance mx-auto mt-4 sm:mt-5 max-w-4xl text-center text-[clamp(2.25rem,4.6vw,4rem)] font-semibold leading-[1.06] tracking-tight text-[#F2F0FA]">
-            {siteContent.heroTitlePrefix}{' '}
-            <span className="chrome-text uppercase tracking-[0.04em]">
-              {siteContent.heroTitleHighlight}
-            </span>{' '}
-            <span className="font-display italic font-semibold text-[#EFE0F7]">
-              {siteContent.heroTitleScript}
-            </span>
+            <EditableText field="heroTitlePrefix" />{' '}
+            <EditableText field="heroTitleHighlight" className="chrome-text uppercase tracking-[0.04em]" />{' '}
+            <EditableText
+              field="heroTitleScript"
+              className="font-display italic font-semibold text-[#EFE0F7]"
+            />
           </h1>
 
           {/* Centered Mongolian Craftsmanship & First Drop Manifesto */}
-          <p className="enter-fade enter-stagger-2 mx-auto mt-2.5 sm:mt-3 max-w-2xl text-center text-base leading-relaxed text-[#B4B4D8] sm:text-lg">
-            {siteContent.heroSubtitle}
-          </p>
+          <EditableText
+            as="p"
+            field="heroSubtitle"
+            className="enter-fade enter-stagger-2 mx-auto mt-2.5 sm:mt-3 max-w-2xl text-center text-base leading-relaxed text-[#B4B4D8] sm:text-lg"
+          />
 
           {/* Centered Primary Action Button */}
           <div className="enter-fade enter-stagger-3 mt-5 sm:mt-6 flex items-center justify-center">
@@ -139,7 +146,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               onClick={onExploreCollection}
               className="font-pixel inline-flex items-center gap-2.5 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-7 py-3.5 text-xs tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A9A0FF]"
             >
-              <span>{siteContent.heroPrimaryCta}</span>
+              <EditableText field="heroPrimaryCta" />
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
@@ -149,18 +156,20 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             <div className="flex flex-col items-center justify-between gap-3 text-center sm:flex-row sm:text-left">
               <div className="flex items-center gap-3">
                 <ChromeChainStarMotif className="h-7 w-7 shrink-0" />
-                <span className="font-pixel rounded border border-[rgba(169,160,255,0.35)] bg-[#5848F2]/20 px-2.5 py-1 text-[10px] tracking-[0.14em] text-[#EFE0F7]">
-                  {siteContent.heroRightTag}
-                </span>
+                <EditableText
+                  field="heroRightTag"
+                  className="font-pixel rounded border border-[rgba(169,160,255,0.35)] bg-[#5848F2]/20 px-2.5 py-1 text-[10px] tracking-[0.14em] text-[#EFE0F7]"
+                />
               </div>
               <p className="text-xs leading-relaxed text-[#E2E0F5] sm:text-sm">
-                {siteContent.heroRightNote}
-                {!siteContent.heroRightNote.includes('Орон нутаг') && (
-                  <>
-                    {' '}
-                    <span className="font-medium text-[#C6C0FF]">· Орон нутагруу хүргэнэ.</span>
-                  </>
-                )}
+                <EditableText field="heroRightNote" />
+                {siteContent.heroRightNote.trim().length > 0 &&
+                  !siteContent.heroRightNote.includes('Орон нутаг') && (
+                    <>
+                      {' '}
+                      <span className="font-medium text-[#C6C0FF]">· Орон нутагруу хүргэнэ.</span>
+                    </>
+                  )}
               </p>
             </div>
           </div>
@@ -188,7 +197,9 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
                   <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
                 </svg>
-                <span>Instagram: {siteContent.instagramHandle || '@zyvesque'}</span>
+                <span>
+                  Instagram: <EditableText field="instagramHandle">{siteContent.instagramHandle || '@zyvesque'}</EditableText>
+                </span>
               </a>
             </div>
           )}

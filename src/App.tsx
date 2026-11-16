@@ -12,6 +12,13 @@ import { ProductGrid } from './components/ProductGrid';
 import { ProductModal } from './components/ProductModal';
 import { SizingPage } from './components/SizingPage';
 import { SpaceBackdrop } from './components/SpaceBackdrop';
+import {
+  CustomTextsLayer,
+  EditableText,
+  VisualEditorProvider,
+  type StorefrontView,
+  useVisualEditor,
+} from './components/VisualTextEditor';
 import { DEFAULT_STORE_CONFIG, SEED_PRODUCTS } from './data/seedCatalog';
 import { auth } from './firebase';
 import {
@@ -37,11 +44,16 @@ import type {
   AdminUserRecord,
   CartItem,
   CheckoutFormInput,
+  CustomTextBlock,
   Order,
   OrderStatus,
   Product,
   ProductCategory,
+  SiteContent,
+  StoreCategory,
   StoreConfig,
+  TextOffset,
+  TextStyleOverride,
 } from './types/store';
 import {
   buildDefaultTransferRef,
@@ -79,6 +91,7 @@ export default function App() {
   const [view, setView] = useState<'store' | 'collection' | 'sizing' | 'admin'>(() =>
     resolveViewFromLocation()
   );
+  const [isVisualEditMode, setIsVisualEditMode] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -445,6 +458,50 @@ export default function App() {
     await updateStoreConfigAdmin(nextConfig);
   };
 
+  const handleEnterVisualEditor = () => {
+    setIsVisualEditMode(true);
+    backToStorefront();
+  };
+
+  const handleSaveVisualEdits = async (
+    nextContent: SiteContent,
+    nextOffsets?: Record<string, TextOffset>,
+    nextStyles?: Record<string, TextStyleOverride>,
+    nextCustomTexts?: CustomTextBlock[]
+  ) => {
+    const updatedCategories = storeCategories.map((c) => {
+      if (c.id === 'Outerwear') return { ...c, label: nextContent.categoryOuterwearLabel };
+      if (c.id === 'Hoodies') return { ...c, label: nextContent.categoryHoodiesLabel };
+      if (c.id === 'Tees') return { ...c, label: nextContent.categoryTeesLabel };
+      if (c.id === 'Bottoms') return { ...c, label: nextContent.categoryBottomsLabel };
+      if (c.id === 'Accessories') return { ...c, label: nextContent.categoryAccessoriesLabel };
+      return c;
+    });
+    await updateStoreConfigAdmin({
+      ...storeConfig,
+      categories: updatedCategories,
+      siteContent: nextContent,
+      textOffsets: nextOffsets,
+      textStyles: nextStyles,
+      customTexts: nextCustomTexts,
+    });
+  };
+
+  const handleExitVisualEditorToAdmin = () => {
+    setIsVisualEditMode(false);
+    if (window.location.pathname !== '/admin') {
+      window.history.pushState({}, '', '/admin');
+    }
+    setView('admin');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSwitchVisualView = (nextView: StorefrontView) => {
+    if (nextView === 'collection') openCollectionPage();
+    else if (nextView === 'sizing') openSizingPage();
+    else backToStorefront();
+  };
+
   if (view === 'admin') {
     return (
       <AdminDashboard
@@ -458,7 +515,11 @@ export default function App() {
         adminUsers={adminUsers}
         onSignInGoogle={handleSignInGoogle}
         onSignOut={signOutUser}
-        onBackToStore={backToStorefront}
+        onBackToStore={() => {
+          setIsVisualEditMode(false);
+          backToStorefront();
+        }}
+        onEnterVisualEditor={handleEnterVisualEditor}
         onUpdateOrderStatus={handleAdminUpdateOrderStatus}
         onDeleteOrder={deleteOrderAdmin}
         onUpsertProduct={handleAdminUpsertProduct}
@@ -472,22 +533,153 @@ export default function App() {
   }
 
   return (
+    <VisualEditorProvider
+      isEditMode={Boolean(isVisualEditMode && authReady && user && isAdmin)}
+      storeConfig={storeConfig}
+      committedSiteContent={siteContent}
+      currentView={view === 'collection' ? 'collection' : view === 'sizing' ? 'sizing' : 'store'}
+      onSwitchView={handleSwitchVisualView}
+      onSave={handleSaveVisualEdits}
+      onExitToAdmin={handleExitVisualEditorToAdmin}
+    >
+      <StorefrontShell
+        view={view}
+        products={products}
+        visibleProducts={visibleProducts}
+        storeConfig={storeConfig}
+        storeCategories={storeCategories}
+        selectedCategory={selectedCategory}
+        searchQuery={searchQuery}
+        cart={cart}
+        cartCount={cartCount}
+        inspectedProduct={inspectedProduct}
+        heightCm={heightCm}
+        weightKg={weightKg}
+        sizeRecommendation={sizeRecommendation}
+        isCartOpen={isCartOpen}
+        isTrackerOpen={isTrackerOpen}
+        bagToast={bagToast}
+        user={user}
+        combinedCustomerOrders={combinedCustomerOrders}
+        onSelectCategory={setSelectedCategory}
+        onSearchChange={setSearchQuery}
+        onInspectProduct={setInspectedProduct}
+        onQuickAdd={(p) => handleAddToBag(p, getFirstAvailableSize(p))}
+        onAddToBag={handleAddToBag}
+        onUpdateQty={handleUpdateQty}
+        onRemoveItem={handleRemoveItem}
+        onChangeHeight={setHeightCm}
+        onChangeWeight={setWeightKg}
+        onOpenCart={() => setIsCartOpen(true)}
+        onCloseCart={() => setIsCartOpen(false)}
+        onOpenTracker={() => setIsTrackerOpen(true)}
+        onCloseTracker={() => setIsTrackerOpen(false)}
+        onOpenCollectionPage={openCollectionPage}
+        onOpenSizingPage={openSizingPage}
+        onBackHome={backToStorefront}
+        onSignInGoogle={handleSignInGoogle}
+        onSubmitOrder={handleSubmitOrder}
+      />
+    </VisualEditorProvider>
+  );
+}
+
+interface StorefrontShellProps {
+  view: 'store' | 'collection' | 'sizing';
+  products: Product[];
+  visibleProducts: Product[];
+  storeConfig: StoreConfig;
+  storeCategories: StoreCategory[];
+  selectedCategory: 'All' | ProductCategory;
+  searchQuery: string;
+  cart: CartItem[];
+  cartCount: number;
+  inspectedProduct: Product | null;
+  heightCm: number;
+  weightKg: number;
+  sizeRecommendation: ReturnType<typeof recommendSize>;
+  isCartOpen: boolean;
+  isTrackerOpen: boolean;
+  bagToast: string | null;
+  user: User | null;
+  combinedCustomerOrders: Order[];
+  onSelectCategory: (cat: 'All' | ProductCategory) => void;
+  onSearchChange: (q: string) => void;
+  onInspectProduct: (p: Product | null) => void;
+  onQuickAdd: (p: Product) => void;
+  onAddToBag: (p: Product, size: string) => void;
+  onUpdateQty: (productId: string, size: string, delta: number) => void;
+  onRemoveItem: (productId: string, size: string) => void;
+  onChangeHeight: (h: number) => void;
+  onChangeWeight: (w: number) => void;
+  onOpenCart: () => void;
+  onCloseCart: () => void;
+  onOpenTracker: () => void;
+  onCloseTracker: () => void;
+  onOpenCollectionPage: () => void;
+  onOpenSizingPage: () => void;
+  onBackHome: (sectionId?: string) => void;
+  onSignInGoogle: () => Promise<User | null>;
+  onSubmitOrder: (form: CheckoutFormInput, asPreviewLocal: boolean) => Promise<Order>;
+}
+
+function StorefrontShell({
+  view,
+  products,
+  visibleProducts,
+  storeConfig,
+  storeCategories,
+  selectedCategory,
+  searchQuery,
+  cart,
+  cartCount,
+  inspectedProduct,
+  heightCm,
+  weightKg,
+  sizeRecommendation,
+  isCartOpen,
+  isTrackerOpen,
+  bagToast,
+  user,
+  combinedCustomerOrders,
+  onSelectCategory,
+  onSearchChange,
+  onInspectProduct,
+  onQuickAdd,
+  onAddToBag,
+  onUpdateQty,
+  onRemoveItem,
+  onChangeHeight,
+  onChangeWeight,
+  onOpenCart,
+  onCloseCart,
+  onOpenTracker,
+  onCloseTracker,
+  onOpenCollectionPage,
+  onOpenSizingPage,
+  onBackHome,
+  onSignInGoogle,
+  onSubmitOrder,
+}: StorefrontShellProps) {
+  const { content: siteContent } = useVisualEditor();
+
+  return (
     <div id="top" className="relative min-h-screen bg-[#02020A] text-[#F2F0FA]">
       <SpaceBackdrop />
 
       <div className="relative z-10">
         <Header
-          currentView={view === 'collection' ? 'collection' : view === 'sizing' ? 'sizing' : 'store'}
+          currentView={view}
           cartCount={cartCount}
           siteContent={siteContent}
-          onOpenCart={() => setIsCartOpen(true)}
-          onOpenTracker={() => setIsTrackerOpen(true)}
-          onOpenCollectionPage={openCollectionPage}
-          onOpenSizingPage={openSizingPage}
-          onBackHome={backToStorefront}
+          onOpenCart={onOpenCart}
+          onOpenTracker={onOpenTracker}
+          onOpenCollectionPage={onOpenCollectionPage}
+          onOpenSizingPage={onOpenSizingPage}
+          onBackHome={onBackHome}
         />
 
-        <main key={view} className="view-enter">
+        <main key={view} className="view-enter relative">
           {view === 'collection' ? (
             <CollectionPage
               products={visibleProducts}
@@ -495,12 +687,12 @@ export default function App() {
               categories={storeCategories}
               selectedCategory={selectedCategory}
               siteContent={siteContent}
-              onSelectCategory={setSelectedCategory}
+              onSelectCategory={onSelectCategory}
               searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              onInspectProduct={(p) => setInspectedProduct(p)}
-              onQuickAdd={(p) => handleAddToBag(p, getFirstAvailableSize(p))}
-              onBackHome={() => backToStorefront()}
+              onSearchChange={onSearchChange}
+              onInspectProduct={(p) => onInspectProduct(p)}
+              onQuickAdd={onQuickAdd}
+              onBackHome={() => onBackHome()}
             />
           ) : view === 'sizing' ? (
             <SizingPage
@@ -510,18 +702,18 @@ export default function App() {
               products={products}
               heightCm={heightCm}
               weightKg={weightKg}
-              onChangeHeight={setHeightCm}
-              onChangeWeight={setWeightKg}
-              onAddToBag={handleAddToBag}
-              onInspectProduct={(p) => setInspectedProduct(p)}
-              onBackHome={() => backToStorefront()}
-              onOpenCollectionPage={openCollectionPage}
+              onChangeHeight={onChangeHeight}
+              onChangeWeight={onChangeWeight}
+              onAddToBag={onAddToBag}
+              onInspectProduct={(p) => onInspectProduct(p)}
+              onBackHome={() => onBackHome()}
+              onOpenCollectionPage={onOpenCollectionPage}
             />
           ) : (
             <>
               <HeroSection
                 siteContent={siteContent}
-                onExploreCollection={openCollectionPage}
+                onExploreCollection={onOpenCollectionPage}
               />
 
               <ProductGrid
@@ -529,45 +721,48 @@ export default function App() {
                 totalCatalogCount={products.length}
                 categories={storeCategories}
                 siteContent={siteContent}
-                onInspectProduct={(p) => setInspectedProduct(p)}
-                onQuickAdd={(p) => handleAddToBag(p, getFirstAvailableSize(p))}
-                onOpenCollectionPage={openCollectionPage}
+                onInspectProduct={(p) => onInspectProduct(p)}
+                onQuickAdd={onQuickAdd}
+                onOpenCollectionPage={onOpenCollectionPage}
               />
 
               <LookbookSection siteContent={siteContent} storeConfig={storeConfig} />
             </>
           )}
+          <CustomTextsLayer view={view} />
         </main>
 
         <footer className="cosmic-panel border-t border-[rgba(132,124,250,0.2)] px-6 py-10">
           <div className="mx-auto flex max-w-[1280px] flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
             <div>
               <ZyvesqueNavbarLogo className="h-11 w-auto" />
-              <p className="mt-2 whitespace-pre-line font-mono-data text-xs leading-relaxed text-[#A4A4C8]">
-                {siteContent.footerTagline}
-              </p>
+              <EditableText
+                as="p"
+                field="footerTagline"
+                className="mt-2 whitespace-pre-line font-mono-data text-xs leading-relaxed text-[#A4A4C8]"
+              />
             </div>
             <div className="flex flex-wrap items-center gap-6 text-xs text-[#A4A4C8]">
               <button
                 type="button"
-                onClick={openCollectionPage}
+                onClick={onOpenCollectionPage}
                 className="hover:text-[#FFFFFF] cursor-pointer"
               >
-                {siteContent.navCollection}
+                <EditableText field="navCollection" />
               </button>
               <button
                 type="button"
-                onClick={openSizingPage}
+                onClick={onOpenSizingPage}
                 className="hover:text-[#FFFFFF] cursor-pointer"
               >
-                {siteContent.navSizing}
+                <EditableText field="navSizing" />
               </button>
               <button
                 type="button"
-                onClick={() => setIsTrackerOpen(true)}
+                onClick={onOpenTracker}
                 className="hover:text-[#FFFFFF] cursor-pointer"
               >
-                {siteContent.navTracker}
+                <EditableText field="navTracker" />
               </button>
               {siteContent.instagramUrl && (
                 <a
@@ -590,7 +785,9 @@ export default function App() {
                     <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
                     <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
                   </svg>
-                  <span>{siteContent.instagramHandle || 'Instagram'}</span>
+                  <EditableText field="instagramHandle">
+                    {siteContent.instagramHandle || 'Instagram'}
+                  </EditableText>
                 </a>
               )}
             </div>
@@ -618,33 +815,33 @@ export default function App() {
         recommendedBottomSize={
           sizeRecommendation.outOfRange ? undefined : sizeRecommendation.bottomSize
         }
-        onOpenSizingPage={openSizingPage}
-        onClose={() => setInspectedProduct(null)}
-        onAddToBag={handleAddToBag}
+        onOpenSizingPage={onOpenSizingPage}
+        onClose={() => onInspectProduct(null)}
+        onAddToBag={onAddToBag}
       />
 
       <CartDrawer
         isOpen={isCartOpen}
-        onClose={() => setIsCartOpen(false)}
+        onClose={onCloseCart}
         cart={cart}
         products={products}
         storeConfig={storeConfig}
         siteContent={siteContent}
         user={user}
-        onUpdateQty={handleUpdateQty}
-        onRemoveItem={handleRemoveItem}
-        onSignInGoogle={handleSignInGoogle}
-        onSubmitOrder={handleSubmitOrder}
-        onOpenTracker={() => setIsTrackerOpen(true)}
+        onUpdateQty={onUpdateQty}
+        onRemoveItem={onRemoveItem}
+        onSignInGoogle={onSignInGoogle}
+        onSubmitOrder={onSubmitOrder}
+        onOpenTracker={onOpenTracker}
       />
 
       <OrderTrackerModal
         isOpen={isTrackerOpen}
-        onClose={() => setIsTrackerOpen(false)}
+        onClose={onCloseTracker}
         user={user}
         orders={combinedCustomerOrders}
         siteContent={siteContent}
-        onSignInGoogle={handleSignInGoogle}
+        onSignInGoogle={onSignInGoogle}
       />
     </div>
   );

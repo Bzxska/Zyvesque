@@ -141,7 +141,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'bankName', 'accountHolder', 'accountNumber',
         'transferInstructions', 'currency', 'freeShippingThreshold',
-        'flatShippingFee', 'categories', 'promoCodes', 'sizeCharts', 'siteContent', 'updatedAt'
+        'flatShippingFee', 'categories', 'promoCodes', 'sizeCharts', 'siteContent', 'textOffsets', 'textStyles', 'customTexts', 'updatedAt'
       ])
       && data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 100
       && data.accountHolder is string && data.accountHolder.size() >= 2 && data.accountHolder.size() <= 120
@@ -177,6 +177,24 @@ service cloud.firestore {
       ))
       && (!('sizeCharts' in data) || (data.sizeCharts is map && data.sizeCharts.size() <= 10))
       && (!('siteContent' in data) || (data.siteContent is map && data.siteContent.size() <= 160))
+      && (!('textOffsets' in data) || (data.textOffsets is map && data.textOffsets.size() <= 160))
+      && (!('textStyles' in data) || (data.textStyles is map && data.textStyles.size() <= 160))
+      && (!('customTexts' in data) || (
+        data.customTexts is list && data.customTexts.size() <= 30 && (
+          data.customTexts.size() == 0 || (
+            data.customTexts[0] is map
+            && data.customTexts[0].keys().hasAll(['id', 'view', 'text', 'x', 'y'])
+            && data.customTexts[0].keys().hasOnly(['id', 'view', 'text', 'x', 'y', 'font', 'fontSize'])
+            && data.customTexts[0].id is string && data.customTexts[0].id.size() >= 1 && data.customTexts[0].id.size() <= 40
+            && data.customTexts[0].view in ['store', 'collection', 'sizing']
+            && data.customTexts[0].text is string && data.customTexts[0].text.size() <= 400
+            && data.customTexts[0].x is number && data.customTexts[0].x >= -1200 && data.customTexts[0].x <= 1200
+            && data.customTexts[0].y is number && data.customTexts[0].y >= -1200 && data.customTexts[0].y <= 6000
+            && (!('font' in data.customTexts[0]) || data.customTexts[0].font in ['sans', 'display', 'script', 'mono'])
+            && (!('fontSize' in data.customTexts[0]) || (data.customTexts[0].fontSize is number && data.customTexts[0].fontSize >= 10 && data.customTexts[0].fontSize <= 96))
+          )
+        )
+      ))
       && data.updatedAt is timestamp;
     }
 

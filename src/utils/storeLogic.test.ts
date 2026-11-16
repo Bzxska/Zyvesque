@@ -37,6 +37,9 @@ import {
   resolveStoreCategories,
   resolveStoreSizeCharts,
   sanitizeCustomSizeChart,
+  sanitizeCustomTexts,
+  sanitizeTextOffsets,
+  sanitizeTextStyles,
   sortCatalogProducts,
   syncSizeStockDraft,
   validateCheckoutForm,
@@ -413,13 +416,15 @@ test('mergeSiteContent overrides supplied non-empty strings and falls back to de
 
   const overridden = mergeSiteContent({
     heroPrimaryCta: 'ОДОО ЗАХИАЛАХ',
-    navSizing: '   ',
+    navSizing: '',
+    navLookbook: undefined,
     categoryOuterwearLabel: 'Куртка',
     statusVerifiedLabel: 'Төлбөр батлагдлаа',
     guideStep1CardTitle: 'Өөрийн размераа ав',
   });
   assert.equal(overridden.heroPrimaryCta, 'ОДОО ЗАХИАЛАХ');
-  assert.equal(overridden.navSizing, 'Хэмжээ');
+  assert.equal(overridden.navSizing, '');
+  assert.equal(overridden.navLookbook, 'Захиалах заавар');
   assert.equal(overridden.guideStep1CardTitle, 'Өөрийн размераа ав');
   assert.equal(getCategoryLabel('Outerwear', overridden), 'Куртка');
   assert.equal(getOrderStatusLabel('verified', overridden), 'Төлбөр батлагдлаа');
@@ -867,6 +872,65 @@ test('both category and individual garment size charts resolve, sanitize, and re
   assert.equal(built.tops?.[0].chestCm, 118);
   assert.equal(built.tops?.[1].chestCm, 124);
 });
+
+test('sanitizeTextOffsets clamps coordinates, drops zero offsets, and rejects invalid keys', () => {
+  assert.equal(sanitizeTextOffsets(null), undefined);
+  assert.equal(sanitizeTextOffsets([]), undefined);
+  assert.equal(sanitizeTextOffsets({ heroTitlePrefix: { x: 0, y: 0 } }), undefined);
+
+  const sanitized = sanitizeTextOffsets({
+    heroTitlePrefix: { x: 42.6, y: -18.2 },
+    heroSubtitle: { x: 1400, y: -999 },
+    footerTagline: { x: 0, y: 0 },
+    'invalid key!': { x: 10, y: 10 },
+    brokenValue: 'nope',
+  });
+
+  assert.deepEqual(sanitized, {
+    heroTitlePrefix: { x: 43, y: -18 },
+    heroSubtitle: { x: 600, y: -600 },
+  });
+});
+
+test('sanitizeTextStyles validates included font families, clamps fontSize, and drops empty entries', () => {
+  assert.equal(sanitizeTextStyles(null), undefined);
+  assert.equal(sanitizeTextStyles([]), undefined);
+  assert.equal(sanitizeTextStyles({ heroTitlePrefix: {} }), undefined);
+
+  const sanitized = sanitizeTextStyles({
+    heroTitlePrefix: { font: 'display', fontSize: 52.4 },
+    heroSubtitle: { font: 'script', fontSize: 4 },
+    heroPrimaryCta: { font: 'unknown-font', fontSize: 220 },
+    footerTagline: { font: 'mono' },
+    'invalid key': { font: 'sans', fontSize: 16 },
+  });
+
+  assert.deepEqual(sanitized, {
+    heroTitlePrefix: { font: 'display', fontSize: 52 },
+    heroSubtitle: { font: 'script', fontSize: 10 },
+    heroPrimaryCta: { fontSize: 96 },
+    footerTagline: { font: 'mono' },
+  });
+});
+
+test('sanitizeCustomTexts filters invalid blocks, clamps coords and font sizes, and caps at 30', () => {
+  assert.equal(sanitizeCustomTexts(null), undefined);
+  assert.equal(sanitizeCustomTexts([]), undefined);
+
+  const sanitized = sanitizeCustomTexts([
+    { id: 'txt-1', view: 'store', text: 'Шинэ уриа', x: -2000, y: 7500, font: 'display', fontSize: 120 },
+    { id: 'txt-1', view: 'collection', text: 'Duplicate id', x: 10, y: 20 },
+    { id: '', view: 'sizing', text: 'Missing id', x: 0, y: 0 },
+    { id: 'txt-2', view: 'sizing', text: '   ', x: 40, y: 240, font: 'mono', fontSize: 6 },
+  ]);
+
+  assert.deepEqual(sanitized, [
+    { id: 'txt-1', view: 'store', text: 'Шинэ уриа', x: -1200, y: 6000, font: 'display', fontSize: 96 },
+    { id: 'txt-2', view: 'sizing', text: '   ', x: 40, y: 240, font: 'mono', fontSize: 10 },
+  ]);
+});
+
+
 
 
 

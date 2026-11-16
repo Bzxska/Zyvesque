@@ -45,6 +45,9 @@ import {
   generateOrderNumber,
   resolveStoreSizeCharts,
   sanitizeCustomSizeChart,
+  sanitizeCustomTexts,
+  sanitizeTextOffsets,
+  sanitizeTextStyles,
   sortCatalogProducts,
   truncateForBlueprint,
 } from '../utils/storeLogic';
@@ -302,6 +305,9 @@ export function subscribeStoreConfig(
           sizeCharts: data.sizeCharts as StoreConfig['sizeCharts'],
         }),
         siteContent: parseSiteContentMap(data.siteContent),
+        textOffsets: sanitizeTextOffsets(data.textOffsets),
+        textStyles: sanitizeTextStyles(data.textStyles),
+        customTexts: sanitizeCustomTexts(data.customTexts),
       });
     },
     (error) => {
@@ -871,11 +877,26 @@ export async function updateStoreConfigAdmin(config: StoreConfig): Promise<void>
     const cleanContent: Record<string, string> = {};
     for (const key of Object.keys(DEFAULT_SITE_CONTENT) as Array<keyof SiteContent>) {
       const raw = config.siteContent[key];
-      if (typeof raw === 'string' && raw.trim().length > 0) {
-        cleanContent[key] = truncateForBlueprint(raw, 400);
+      if (typeof raw === 'string') {
+        cleanContent[key] = raw.trim().length === 0 ? '' : truncateForBlueprint(raw, 400);
       }
     }
     payload.siteContent = cleanContent;
+  }
+
+  const cleanOffsets = sanitizeTextOffsets(config.textOffsets);
+  if (cleanOffsets) {
+    payload.textOffsets = cleanOffsets;
+  }
+
+  const cleanStyles = sanitizeTextStyles(config.textStyles);
+  if (cleanStyles) {
+    payload.textStyles = cleanStyles;
+  }
+
+  const cleanCustomTexts = sanitizeCustomTexts(config.customTexts);
+  if (cleanCustomTexts) {
+    payload.customTexts = cleanCustomTexts;
   }
 
   try {

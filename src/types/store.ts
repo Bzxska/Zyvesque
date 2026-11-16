@@ -8,6 +8,28 @@ export type GarmentType = 'hoodie' | 'tee' | 'jacket' | 'cargo' | 'cap' | 'beani
 export type MotifType = 'spike' | 'chain' | 'fluid' | 'reticle' | 'orb' | 'crest';
 export type OrderStatus = 'pending_verification' | 'verified' | 'shipped' | 'cancelled';
 
+export interface TextOffset {
+  x: number;
+  y: number;
+}
+
+export type TextFontFamily = 'sans' | 'display' | 'script' | 'mono';
+
+export interface TextStyleOverride {
+  font?: TextFontFamily;
+  fontSize?: number;
+}
+
+export interface CustomTextBlock {
+  id: string;
+  view: 'store' | 'collection' | 'sizing';
+  text: string;
+  x: number;
+  y: number;
+  font?: TextFontFamily;
+  fontSize?: number;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -198,6 +220,7 @@ export interface SiteContent {
   lookbookTitle: string;
   lookbookScript: string;
   lookbookIntro: string;
+  lookbookRuralNotice: string;
   lookbookStep1Title: string;
   lookbookStep1Body: string;
   lookbookStep2Title: string;
@@ -303,6 +326,9 @@ export interface StoreConfig {
   promoCodes?: PromoCode[];
   sizeCharts?: StoreSizeCharts;
   siteContent?: Partial<SiteContent>;
+  textOffsets?: Record<string, TextOffset>;
+  textStyles?: Record<string, TextStyleOverride>;
+  customTexts?: CustomTextBlock[];
 }
 
 export interface CheckoutFormInput {

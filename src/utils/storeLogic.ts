@@ -8,6 +8,7 @@ import type {
   CartItem,
   CheckoutFieldErrors,
   CheckoutFormInput,
+  CustomTextBlock,
   Order,
   OrderStatus,
   Product,
@@ -19,6 +20,9 @@ import type {
   StoreCategory,
   StoreConfig,
   StoreSizeCharts,
+  TextFontFamily,
+  TextOffset,
+  TextStyleOverride,
   TopProductStat,
   TopSizeRow,
 } from '../types/store';
@@ -60,7 +64,11 @@ export function mergeSiteContent(partial?: Partial<SiteContent> | null): SiteCon
   const merged: SiteContent = { ...DEFAULT_SITE_CONTENT };
   for (const key of Object.keys(DEFAULT_SITE_CONTENT) as Array<keyof SiteContent>) {
     const val = partial[key];
-    if (typeof val === 'string' && val.trim().length > 0) {
+    if (typeof val === 'string') {
+      if (val.trim().length === 0) {
+        merged[key] = '';
+        continue;
+      }
       if (LEGACY_SITE_CONTENT_DEFAULTS[key] && val.trim() === LEGACY_SITE_CONTENT_DEFAULTS[key]) {
         continue;
       }
@@ -1558,6 +1566,130 @@ export function recommendSizeForProduct(
     outOfRange: false,
   };
 }
+
+export const TEXT_OFFSET_LIMIT = 600;
+
+export function sanitizeTextOffsets(raw: unknown): Record<string, TextOffset> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0) return undefined;
+
+  const out: Record<string, TextOffset> = {};
+  let count = 0;
+
+  for (const [rawKey, val] of entries) {
+    if (count >= 160) break;
+    const key = rawKey.trim();
+    if (!/^[a-zA-Z0-9_]{1,64}$/.test(key)) continue;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const rec = val as Record<string, unknown>;
+    const rawX = Number(rec.x);
+    const rawY = Number(rec.y);
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) continue;
+
+    const x = Math.max(-TEXT_OFFSET_LIMIT, Math.min(TEXT_OFFSET_LIMIT, Math.round(rawX)));
+    const y = Math.max(-TEXT_OFFSET_LIMIT, Math.min(TEXT_OFFSET_LIMIT, Math.round(rawY)));
+    if (x === 0 && y === 0) continue;
+
+    out[key] = { x, y };
+    count += 1;
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const ALLOWED_FONT_FAMILIES = new Set<TextFontFamily>(['sans', 'display', 'script', 'mono']);
+export const FONT_SIZE_MIN = 10;
+export const FONT_SIZE_MAX = 96;
+
+export function sanitizeTextStyles(raw: unknown): Record<string, TextStyleOverride> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0) return undefined;
+
+  const out: Record<string, TextStyleOverride> = {};
+  let count = 0;
+
+  for (const [rawKey, val] of entries) {
+    if (count >= 160) break;
+    const key = rawKey.trim();
+    if (!/^[a-zA-Z0-9_]{1,64}$/.test(key)) continue;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const rec = val as Record<string, unknown>;
+
+    const font =
+      typeof rec.font === 'string' && ALLOWED_FONT_FAMILIES.has(rec.font as TextFontFamily)
+        ? (rec.font as TextFontFamily)
+        : undefined;
+
+    const rawSize = Number(rec.fontSize);
+    const fontSize =
+      rec.fontSize !== undefined && Number.isFinite(rawSize) && rawSize > 0
+        ? Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, Math.round(rawSize)))
+        : undefined;
+
+    if (!font && fontSize === undefined) continue;
+    out[key] = {
+      ...(font ? { font } : {}),
+      ...(fontSize !== undefined ? { fontSize } : {}),
+    };
+    count += 1;
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function sanitizeCustomTexts(raw: unknown): CustomTextBlock[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: CustomTextBlock[] = [];
+
+  for (const item of raw) {
+    if (out.length >= 30) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+
+    const id = typeof rec.id === 'string' ? rec.id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) : '';
+    if (!id || seen.has(id)) continue;
+
+    const view =
+      rec.view === 'collection' || rec.view === 'sizing' || rec.view === 'store'
+        ? rec.view
+        : 'store';
+
+    const text = typeof rec.text === 'string' ? rec.text.slice(0, 400) : '';
+    const rawX = Number(rec.x);
+    const rawY = Number(rec.y);
+    const x = Number.isFinite(rawX) ? Math.max(-1200, Math.min(1200, Math.round(rawX))) : 0;
+    const y = Number.isFinite(rawY) ? Math.max(-1200, Math.min(6000, Math.round(rawY))) : 120;
+
+    const font =
+      typeof rec.font === 'string' && ALLOWED_FONT_FAMILIES.has(rec.font as TextFontFamily)
+        ? (rec.font as TextFontFamily)
+        : undefined;
+
+    const rawSize = Number(rec.fontSize);
+    const fontSize =
+      rec.fontSize !== undefined && Number.isFinite(rawSize) && rawSize > 0
+        ? Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, Math.round(rawSize)))
+        : undefined;
+
+    seen.add(id);
+    out.push({
+      id,
+      view,
+      text,
+      x,
+      y,
+      ...(font ? { font } : {}),
+      ...(fontSize !== undefined ? { fontSize } : {}),
+    });
+  }
+
+  return out.length > 0 ? out : undefined;
+}
+
+
 
 
 
