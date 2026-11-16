@@ -6,9 +6,12 @@ import {
   calculateOrderTotals,
   calculateShipping,
   calculateSubtotal,
+  computeCustomerOrderHistory,
   computePeriodComparison,
   computeRevenueTrendSeries,
   computeSalesMetrics,
+  computeSizeDemandStats,
+  computeStatusFunnelStats,
   computeTopProducts,
   computeTotalStockFromSizes,
   filterOrders,
@@ -930,7 +933,277 @@ test('sanitizeCustomTexts filters invalid blocks, clamps coords and font sizes, 
   ]);
 });
 
+test('computeStatusFunnelStats computes empty and mixed order status conversion rates accurately', () => {
+  const empty = computeStatusFunnelStats([]);
+  assert.deepEqual(empty, {
+    totalOrders: 0,
+    pendingCount: 0,
+    verifiedCount: 0,
+    shippedCount: 0,
+    cancelledCount: 0,
+    confirmedCount: 0,
+    conversionRatePct: 0,
+    pendingRatePct: 0,
+    cancellationRatePct: 0,
+    fulfillmentRatePct: 0,
+  });
 
+  const makeOrder = (id: string, status: Order['status']): Order => ({
+    id,
+    orderNumber: `ZYV-261115-${id}`,
+    userId: `u-${id}`,
+    customerName: 'Test User',
+    customerEmail: 'test@example.com',
+    customerPhone: '99112233',
+    shippingAddress: 'UB',
+    city: 'UB',
+    postalCode: '',
+    items: [],
+    itemsCount: 1,
+    subtotal: 100000,
+    shippingFee: 0,
+    total: 100000,
+    paymentMethod: 'bank_transfer',
+    bankTransferRef: 'Test 99112233',
+    senderBankName: 'Khan',
+    senderAccountName: 'Test User',
+    status,
+    createdAtMs: 1000,
+    updatedAtMs: 1000,
+  });
 
+  const stats = computeStatusFunnelStats([
+    makeOrder('1', 'pending_verification'),
+    makeOrder('2', 'verified'),
+    makeOrder('3', 'shipped'),
+    makeOrder('4', 'shipped'),
+    makeOrder('5', 'cancelled'),
+  ]);
 
+  assert.equal(stats.totalOrders, 5);
+  assert.equal(stats.pendingCount, 1);
+  assert.equal(stats.verifiedCount, 1);
+  assert.equal(stats.shippedCount, 2);
+  assert.equal(stats.cancelledCount, 1);
+  assert.equal(stats.confirmedCount, 3);
+  assert.equal(stats.conversionRatePct, 60);
+  assert.equal(stats.pendingRatePct, 20);
+  assert.equal(stats.cancellationRatePct, 20);
+  assert.equal(stats.fulfillmentRatePct, 67);
+});
 
+test('computeSizeDemandStats aggregates sold units skipping cancelled orders and preserves canonical size order', () => {
+  const products: Product[] = [
+    {
+      id: 'p1',
+      name: 'Cargo',
+      sku: 'ZYV-BTM-01',
+      category: 'Bottoms',
+      price: 210000,
+      description: 'Cargo',
+      fabricSpec: 'Ripstop',
+      motifType: 'spike',
+      garmentType: 'cargo',
+      sizes: ['32', '28', '30'],
+      stock: 9,
+      sizeStock: { '28': 2, '30': 4, '32': 3 },
+      active: true,
+    },
+    {
+      id: 'p2',
+      name: 'Hoodie',
+      sku: 'ZYV-HOD-01',
+      category: 'Hoodies',
+      price: 240000,
+      description: 'Hoodie',
+      fabricSpec: '500 GSM',
+      motifType: 'chain',
+      garmentType: 'hoodie',
+      sizes: ['L', 'M', 'XS'],
+      stock: 10,
+      sizeStock: { XS: 1, M: 5, L: 4 },
+      active: true,
+    },
+    {
+      id: 'p3',
+      name: 'Cap',
+      sku: 'ZYV-ACC-01',
+      category: 'Accessories',
+      price: 65000,
+      description: 'Cap',
+      fabricSpec: 'Twill',
+      motifType: 'fluid',
+      garmentType: 'cap',
+      sizes: [],
+      stock: 6,
+      active: true,
+    },
+  ];
+
+  const orders: Order[] = [
+    {
+      id: 'o1',
+      orderNumber: 'ZYV-1',
+      userId: 'u1',
+      customerName: 'Bat',
+      customerEmail: 'bat@example.com',
+      customerPhone: '99112233',
+      shippingAddress: 'UB',
+      city: 'UB',
+      postalCode: '',
+      items: [
+        { productId: 'p2', sku: 'ZYV-HOD-01', name: 'Hoodie', category: 'Hoodies', size: 'm', unitPrice: 240000, quantity: 3 },
+        { productId: 'p1', sku: 'ZYV-BTM-01', name: 'Cargo', category: 'Bottoms', size: '30', unitPrice: 210000, quantity: 2 },
+      ],
+      itemsCount: 5,
+      subtotal: 1140000,
+      shippingFee: 0,
+      total: 1140000,
+      paymentMethod: 'bank_transfer',
+      bankTransferRef: 'Bat 99112233',
+      senderBankName: 'Khan',
+      senderAccountName: 'Bat',
+      status: 'verified',
+      createdAtMs: 1000,
+      updatedAtMs: 1000,
+    },
+    {
+      id: 'o2',
+      orderNumber: 'ZYV-2',
+      userId: 'u2',
+      customerName: 'Bold',
+      customerEmail: 'bold@example.com',
+      customerPhone: '88112233',
+      shippingAddress: 'UB',
+      city: 'UB',
+      postalCode: '',
+      items: [
+        { productId: 'p2', sku: 'ZYV-HOD-01', name: 'Hoodie', category: 'Hoodies', size: 'L', unitPrice: 240000, quantity: 10 },
+      ],
+      itemsCount: 10,
+      subtotal: 2400000,
+      shippingFee: 0,
+      total: 2400000,
+      paymentMethod: 'bank_transfer',
+      bankTransferRef: 'Bold 88112233',
+      senderBankName: 'Khan',
+      senderAccountName: 'Bold',
+      status: 'cancelled',
+      createdAtMs: 2000,
+      updatedAtMs: 2000,
+    },
+  ];
+
+  const stats = computeSizeDemandStats(orders, products);
+  assert.deepEqual(
+    stats.map((s) => s.size),
+    ['XS', 'M', 'L', '28', '30', '32', 'OS']
+  );
+
+  const m = stats.find((s) => s.size === 'M');
+  assert.equal(m?.soldUnits, 3);
+  assert.equal(m?.soldRevenue, 720000);
+  assert.equal(m?.currentStock, 5);
+
+  const l = stats.find((s) => s.size === 'L');
+  assert.equal(l?.soldUnits, 0);
+  assert.equal(l?.currentStock, 4);
+
+  const s30 = stats.find((s) => s.size === '30');
+  assert.equal(s30?.soldUnits, 2);
+  assert.equal(s30?.soldRevenue, 420000);
+  assert.equal(s30?.currentStock, 4);
+
+  const os = stats.find((s) => s.size === 'OS');
+  assert.equal(os?.currentStock, 6);
+});
+
+test('computeCustomerOrderHistory matches normalized phones and emails and calculates lifetime/verified spend', () => {
+  const base: Omit<Order, 'id' | 'orderNumber' | 'customerPhone' | 'customerEmail' | 'status' | 'total' | 'createdAtMs'> = {
+    userId: 'u1',
+    customerName: 'Ankhbayar',
+    shippingAddress: 'UB',
+    city: 'Улаанбаатар',
+    postalCode: '',
+    items: [],
+    itemsCount: 1,
+    subtotal: 200000,
+    shippingFee: 0,
+    paymentMethod: 'bank_transfer',
+    bankTransferRef: 'Ankh 99112233',
+    senderBankName: 'Golomt',
+    senderAccountName: 'Ankhbayar',
+    updatedAtMs: 1000,
+  };
+
+  const target: Order = {
+    ...base,
+    id: 'ord-current',
+    orderNumber: 'ZYV-261116-0004',
+    customerPhone: '9911-2233',
+    customerEmail: 'Ankh@example.com',
+    status: 'pending_verification',
+    total: 180000,
+    createdAtMs: 4000,
+  };
+
+  const orders: Order[] = [
+    target,
+    {
+      ...base,
+      id: 'ord-phone-976',
+      orderNumber: 'ZYV-261110-0002',
+      customerPhone: '+976 9911 2233',
+      customerEmail: 'other@example.com',
+      status: 'shipped',
+      total: 250000,
+      createdAtMs: 2000,
+    },
+    {
+      ...base,
+      id: 'ord-email-match',
+      orderNumber: 'ZYV-261112-0003',
+      customerPhone: '80001122',
+      customerEmail: 'ankh@example.com',
+      status: 'verified',
+      total: 120000,
+      createdAtMs: 3000,
+    },
+    {
+      ...base,
+      id: 'ord-cancelled',
+      orderNumber: 'ZYV-261101-0001',
+      customerPhone: '99112233',
+      customerEmail: 'ankh@example.com',
+      status: 'cancelled',
+      total: 500000,
+      createdAtMs: 1000,
+    },
+    {
+      ...base,
+      id: 'ord-stranger',
+      orderNumber: 'ZYV-261115-9999',
+      customerPhone: '88997766',
+      customerEmail: 'stranger@example.com',
+      status: 'verified',
+      total: 900000,
+      createdAtMs: 5000,
+    },
+  ];
+
+  const history = computeCustomerOrderHistory(orders, target);
+  assert.equal(history.totalOrders, 4);
+  assert.equal(history.activeOrdersCount, 3);
+  assert.equal(history.lifetimeSpend, 550000);
+  assert.equal(history.verifiedSpend, 370000);
+  assert.equal(history.isRepeatCustomer, true);
+  assert.deepEqual(
+    history.previousOrders.map((o) => o.id),
+    ['ord-email-match', 'ord-phone-976', 'ord-cancelled']
+  );
+
+  const singleHistory = computeCustomerOrderHistory(orders, orders[4]);
+  assert.equal(singleHistory.totalOrders, 1);
+  assert.equal(singleHistory.isRepeatCustomer, false);
+  assert.deepEqual(singleHistory.previousOrders, []);
+});

@@ -13,16 +13,20 @@ import {
   Download,
   Edit3,
   Eraser,
+  Grid3X3,
   ImagePlus,
   KeyRound,
   Landmark,
+  List,
   Lock,
   LogOut,
+  Minus,
   Moon,
   Move,
   Package,
   Percent,
   Plus,
+  Printer,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -36,6 +40,7 @@ import {
   Type,
   Undo2,
   Upload,
+  UserCheck,
   X,
   XCircle,
 } from 'lucide-react';
@@ -69,8 +74,11 @@ import { compressImageToDataUrl, removeBackgroundFromImage } from '../utils/imag
 import {
   type DateRangePreset,
   buildDefaultCustomSizeChartForProduct,
+  computeCustomerOrderHistory,
   computePeriodComparison,
   computeRevenueTrendSeries,
+  computeSizeDemandStats,
+  computeStatusFunnelStats,
   computeTopProducts,
   computeTotalStockFromSizes,
   filterOrders,
@@ -293,6 +301,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [inventorySearch, setInventorySearch] = useState('');
   const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState<'All' | ProductCategory>('All');
   const [inventoryStockFilter, setInventoryStockFilter] = useState<'all' | 'low' | 'out'>('all');
+  const [inventoryViewMode, setInventoryViewMode] = useState<'table' | 'matrix'>('table');
+  const [printableOrder, setPrintableOrder] = useState<Order | null>(null);
 
   // Storefront Text, Size Charts & Category Editor state
   const [contentGroup, setContentGroup] = useState<ContentGroup>('all');
@@ -422,6 +432,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     () => computeTopProducts(periodComparison.currentOrders, 5),
     [periodComparison.currentOrders]
   );
+  const statusFunnel = useMemo(
+    () => computeStatusFunnelStats(periodComparison.currentOrders),
+    [periodComparison.currentOrders]
+  );
+  const sizeDemandStats = useMemo(
+    () => computeSizeDemandStats(periodComparison.currentOrders, products),
+    [periodComparison.currentOrders, products]
+  );
   const filteredOrders = useMemo(
     () => filterOrders(adminOrders, { status: statusFilter, query: searchQuery }),
     [adminOrders, statusFilter, searchQuery]
@@ -461,6 +479,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const selectedOrder =
     adminOrders.find((o) => o.id === selectedOrderId) ?? filteredOrders[0] ?? null;
+
+  const selectedCustomerHistory = useMemo(
+    () => (selectedOrder ? computeCustomerOrderHistory(adminOrders, selectedOrder) : null),
+    [adminOrders, selectedOrder]
+  );
+
+  const inventorySummary = useMemo(() => {
+    let totalUnits = 0;
+    let totalValue = 0;
+    for (const p of products) {
+      const qty = getTotalProductStock(p);
+      totalUnits += qty;
+      totalValue += qty * p.price;
+    }
+    return { totalUnits, totalValue };
+  }, [products]);
 
   const canAccessConsole = Boolean(authReady && user && user.emailVerified && isAdmin);
 
@@ -836,6 +870,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleQuickSizeStockDelta = async (product: Product, size: string, delta: number) => {
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      const sizes = product.sizes.length > 0 ? product.sizes : ['OS'];
+      const currentMap = syncSizeStockDraft(sizes, product.sizeStock, product.stock);
+      const nextVal = Math.max(0, (currentMap[size] ?? 0) + delta);
+      const nextMap: Record<string, number> = {
+        ...currentMap,
+        [size]: nextVal,
+      };
+      const nextTotal = computeTotalStockFromSizes(nextMap, sizes);
+      await onUpsertProduct(
+        {
+          ...product,
+          sizes,
+          sizeStock: nextMap,
+          stock: nextTotal,
+        },
+        false
+      );
+      showToast(`«${product.name}» · ${size} размер: ${nextVal}ш`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Размерийн үлдэгдэл шинэчлэхэд алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const handleToggleFeatured = async (product: Product) => {
     const nextVal = !product.featured;
     if (nextVal) {
@@ -1156,7 +1219,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   return (
-    <div className={`flex min-h-screen flex-col lg:flex-row ${t.canvas}`}>
+    <>
+    <div
+      className={`flex min-h-screen flex-col lg:flex-row ${t.canvas} ${
+        printableOrder ? 'print:hidden' : ''
+      }`}
+    >
       {/* Calm Sidebar Navigation */}
       <aside className={`w-full shrink-0 border-b lg:w-64 lg:border-b-0 lg:border-r ${t.panel}`}>
         <div className={`flex h-16 items-center justify-between border-b px-5 ${t.borderSoft}`}>
@@ -1513,6 +1581,255 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 })()}
               </div>
 
+              {/* 1.1 Status Conversion Donut & 1.2 Size Demand vs Stock */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                {/* 1.1 Order Status & Transfer Conversion Donut */}
+                <div className={`rounded-xl border p-6 lg:col-span-5 ${t.card}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className={`text-sm font-semibold ${t.textPrimary}`}>
+                        Захиалгын төлөв ба Шилжүүлгийн хөрвөлт
+                      </h2>
+                      <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                        Шилжүүлэг баталгаажилт болон хүргэлтийн хувь
+                      </p>
+                    </div>
+                    <span
+                      className={`font-mono-data rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                        calmLight
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-emerald-500/15 text-emerald-300'
+                      }`}
+                    >
+                      {statusFunnel.conversionRatePct}% батлагдсан
+                    </span>
+                  </div>
+
+                  {(() => {
+                    const total = Math.max(1, statusFunnel.totalOrders);
+                    const r = 52;
+                    const c = 2 * Math.PI * r;
+                    const segments = [
+                      {
+                        key: 'verified',
+                        label: getOrderStatusLabel('verified', contentForm),
+                        count: statusFunnel.verifiedCount,
+                        color: '#10B981',
+                        dotClass: 'bg-emerald-500',
+                      },
+                      {
+                        key: 'shipped',
+                        label: getOrderStatusLabel('shipped', contentForm),
+                        count: statusFunnel.shippedCount,
+                        color: '#8E82FA',
+                        dotClass: 'bg-[#8E82FA]',
+                      },
+                      {
+                        key: 'pending',
+                        label: getOrderStatusLabel('pending_verification', contentForm),
+                        count: statusFunnel.pendingCount,
+                        color: '#F59E0B',
+                        dotClass: 'bg-amber-500',
+                      },
+                      {
+                        key: 'cancelled',
+                        label: getOrderStatusLabel('cancelled', contentForm),
+                        count: statusFunnel.cancelledCount,
+                        color: '#F43F5E',
+                        dotClass: 'bg-rose-500',
+                      },
+                    ];
+
+                    let accRatio = 0;
+                    return (
+                      <div className="mt-5 flex flex-col items-center gap-6 sm:flex-row">
+                        <div className="relative flex h-36 w-36 shrink-0 items-center justify-center">
+                          <svg viewBox="0 0 132 132" className="h-full w-full -rotate-90">
+                            <circle
+                              cx="66"
+                              cy="66"
+                              r={r}
+                              fill="none"
+                              stroke={calmLight ? '#E5E7EB' : '#252A3B'}
+                              strokeWidth="14"
+                            />
+                            {statusFunnel.totalOrders > 0 &&
+                              segments.map((seg) => {
+                                if (seg.count <= 0) return null;
+                                const ratio = seg.count / total;
+                                const dashLen = ratio * c;
+                                const dashOffset = -accRatio * c;
+                                accRatio += ratio;
+                                return (
+                                  <circle
+                                    key={seg.key}
+                                    cx="66"
+                                    cy="66"
+                                    r={r}
+                                    fill="none"
+                                    stroke={seg.color}
+                                    strokeWidth="14"
+                                    strokeDasharray={`${dashLen} ${c}`}
+                                    strokeDashoffset={dashOffset}
+                                  />
+                                );
+                              })}
+                          </svg>
+                          <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                            <span className={`font-mono-data text-xl font-semibold ${t.textPrimary}`}>
+                              {statusFunnel.conversionRatePct}%
+                            </span>
+                            <span className={`text-[10px] ${t.textFaint}`}>хөрвөлт</span>
+                          </div>
+                        </div>
+
+                        <div className="w-full flex-1 space-y-2.5 text-xs">
+                          {segments.map((seg) => {
+                            const pct =
+                              statusFunnel.totalOrders > 0
+                                ? Math.round((seg.count / statusFunnel.totalOrders) * 100)
+                                : 0;
+                            return (
+                              <div key={seg.key} className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-2">
+                                  <span className={`h-2.5 w-2.5 rounded-full ${seg.dotClass}`} />
+                                  <span className={t.textPrimary}>{seg.label}</span>
+                                </span>
+                                <span className={`font-mono-data ${t.textMuted}`}>
+                                  {seg.count} ({pct}%)
+                                </span>
+                              </div>
+                            );
+                          })}
+                          <div className={`border-t pt-2 text-[11px] ${t.borderSoft} ${t.textMuted}`}>
+                            Илгээгдсэн / Баталгаажсан:{' '}
+                            <strong className={t.accentText}>{statusFunnel.fulfillmentRatePct}%</strong>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* 1.2 Size Demand vs Remaining Stock */}
+                <div className={`rounded-xl border p-6 lg:col-span-7 ${t.card}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className={`text-sm font-semibold ${t.textPrimary}`}>
+                        Размерийн эрэлт ба Үлдэгдлийн харьцуулалт
+                      </h2>
+                      <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                        Аль размер хамгийн их зарагдаж, аль нь нөхөлт шаардлагатай байгааг хянана уу
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 text-[11px]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="h-2.5 w-2.5 rounded-sm bg-[#8E82FA]" />
+                        <span className={t.textMuted}>Зарагдсан</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
+                        <span className={t.textMuted}>Үлдэгдэл</span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {sizeDemandStats.length === 0 ? (
+                    <p className={`mt-6 text-xs ${t.textMuted}`}>Размерийн мэдээлэл алга.</p>
+                  ) : (
+                    (() => {
+                      const maxVal = Math.max(
+                        1,
+                        ...sizeDemandStats.map((s) => Math.max(s.soldUnits, s.currentStock))
+                      );
+                      return (
+                        <div className="mt-4 space-y-3">
+                          {sizeDemandStats.map((stat) => {
+                            const soldPct =
+                              stat.soldUnits > 0
+                                ? Math.max(4, Math.round((stat.soldUnits / maxVal) * 100))
+                                : 0;
+                            const stockPct =
+                              stat.currentStock > 0
+                                ? Math.max(4, Math.round((stat.currentStock / maxVal) * 100))
+                                : 0;
+                            const needsRestock = stat.soldUnits > 0 && stat.currentStock <= 3;
+
+                            return (
+                              <div key={stat.size} className="space-y-1">
+                                <div className="flex items-center justify-between text-xs">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`font-mono-data inline-block min-w-[34px] rounded px-1.5 py-0.5 text-center text-[11px] font-semibold ${
+                                        calmLight
+                                          ? 'bg-[#EEF0F6] text-[#1D2230]'
+                                          : 'bg-white/5 text-[#E3E7F2]'
+                                      }`}
+                                    >
+                                      {stat.size}
+                                    </span>
+                                    {needsRestock && (
+                                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400">
+                                        {stat.currentStock === 0 ? 'Дууссан' : 'Нөхөх шаардлагатай'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className={`font-mono-data text-[11px] ${t.textMuted}`}>
+                                    Зарагдсан: <strong className={t.accentText}>{stat.soldUnits}ш</strong> ·{' '}
+                                    Үлдэгдэл:{' '}
+                                    <strong
+                                      className={
+                                        stat.currentStock === 0
+                                          ? 'text-rose-400'
+                                          : stat.currentStock <= 5
+                                          ? 'text-amber-400'
+                                          : 'text-emerald-400'
+                                      }
+                                    >
+                                      {stat.currentStock}ш
+                                    </strong>
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                                  <div
+                                    className={`h-2 w-full overflow-hidden rounded-full ${
+                                      calmLight ? 'bg-[#EAECEF]' : 'bg-[#12141D]'
+                                    }`}
+                                    title={`Зарагдсан: ${stat.soldUnits}ш`}
+                                  >
+                                    <div
+                                      className="h-full rounded-full bg-[#8E82FA] transition-all"
+                                      style={{ width: `${soldPct}%` }}
+                                    />
+                                  </div>
+                                  <div
+                                    className={`h-2 w-full overflow-hidden rounded-full ${
+                                      calmLight ? 'bg-[#EAECEF]' : 'bg-[#12141D]'
+                                    }`}
+                                    title={`Агуулахын үлдэгдэл: ${stat.currentStock}ш`}
+                                  >
+                                    <div
+                                      className={`h-full rounded-full transition-all ${
+                                        stat.currentStock === 0
+                                          ? 'bg-rose-500'
+                                          : stat.currentStock <= 5
+                                          ? 'bg-amber-500'
+                                          : 'bg-emerald-500'
+                                      }`}
+                                      style={{ width: `${stockPct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
                 <div className="space-y-6 lg:col-span-5">
                   <div className={`rounded-xl border p-6 ${t.card}`}>
@@ -1783,27 +2100,80 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           Бүртгэгдсэн: {new Date(selectedOrder.createdAtMs).toLocaleString()}
                         </p>
                       </div>
-                      <div className="flex flex-col items-end gap-1">
+                      <div className="flex flex-col items-end gap-1.5">
                         <span className={`text-xs font-semibold ${t.status[selectedOrder.status]}`}>
                           {getOrderStatusLabel(selectedOrder.status, contentForm)}
                         </span>
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                            selectedOrder.stockDeducted
-                              ? calmLight
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-emerald-500/15 text-emerald-300'
-                              : calmLight
-                              ? 'bg-slate-100 text-slate-600'
-                              : 'bg-white/5 text-[#9BA2B8]'
-                          }`}
-                        >
-                          {selectedOrder.stockDeducted
-                            ? 'Нөөц хасагдсан'
-                            : 'Нөөц хасагдаагүй'}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              selectedOrder.stockDeducted
+                                ? calmLight
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-emerald-500/15 text-emerald-300'
+                                : calmLight
+                                ? 'bg-slate-100 text-slate-600'
+                                : 'bg-white/5 text-[#9BA2B8]'
+                            }`}
+                          >
+                            {selectedOrder.stockDeducted
+                              ? 'Нөөц хасагдсан'
+                              : 'Нөөц хасагдаагүй'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPrintableOrder(selectedOrder)}
+                            title="Хүргэлтийн шошго болон падаан хэвлэх"
+                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                          >
+                            <Printer className="h-3 w-3" aria-hidden="true" />
+                            <span>Шошго хэвлэх</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
+
+                    {/* 2.3 Customer Repeat Buyer CRM Summary */}
+                    {selectedCustomerHistory && (
+                      <div className={`rounded-lg border p-3 text-xs ${t.subCard}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-semibold">
+                            <UserCheck className={`h-3.5 w-3.5 ${t.accentText}`} aria-hidden="true" />
+                            <span className={t.textPrimary}>
+                              {selectedCustomerHistory.isRepeatCustomer
+                                ? `Давтан үйлчлүүлэгч (${selectedCustomerHistory.totalOrders} захиалга)`
+                                : 'Шинэ хэрэглэгч (Анхны захиалга)'}
+                            </span>
+                          </span>
+                          <span className={`font-mono-data text-[11px] ${t.accentText}`}>
+                            Нийт LTV: {formatCurrency(selectedCustomerHistory.lifetimeSpend)}
+                          </span>
+                        </div>
+                        {selectedCustomerHistory.previousOrders.length > 0 && (
+                          <div className="mt-2 space-y-1 border-t border-dashed border-[rgba(132,124,250,0.2)] pt-2">
+                            <p className={`text-[10px] ${t.textFaint}`}>Өмнөх захиалгууд (дарж үзэх):</p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {selectedCustomerHistory.previousOrders.slice(0, 5).map((prevOrd) => (
+                                <button
+                                  key={prevOrd.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedOrderId(prevOrd.id);
+                                    setConfirmDeleteOrderId(null);
+                                  }}
+                                  className={`font-mono-data inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[10px] cursor-pointer ${t.btnSecondary}`}
+                                >
+                                  <span>{prevOrd.orderNumber}</span>
+                                  <span className={t.status[prevOrd.status]}>
+                                    {formatCurrency(prevOrd.total)}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <dl className="space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
@@ -2112,25 +2482,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </select>
                 </div>
 
-                <div className={`flex flex-wrap gap-1 rounded-lg border p-1 ${t.panel}`}>
-                  {(
-                    [
-                      ['all', `Бүгд (${products.length})`],
-                      ['low', `Бага үлдэгдэл (${lowStockProducts.length})`],
-                      ['out', `Дууссан (${outOfStockCount})`],
-                    ] as const
-                  ).map(([val, label]) => (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className={`flex rounded-lg border p-0.5 ${t.panel}`}>
                     <button
-                      key={val}
                       type="button"
-                      onClick={() => setInventoryStockFilter(val)}
-                      className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                        inventoryStockFilter === val ? t.navActive : t.textMuted
+                      onClick={() => setInventoryViewMode('table')}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                        inventoryViewMode === 'table' ? t.navActive : t.textMuted
                       }`}
                     >
-                      {label}
+                      <List className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Жагсаалт</span>
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setInventoryViewMode('matrix')}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                        inventoryViewMode === 'matrix' ? t.navActive : t.textMuted
+                      }`}
+                    >
+                      <Grid3X3 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Размерын матриц</span>
+                    </button>
+                  </div>
+
+                  <div className={`flex flex-wrap gap-1 rounded-lg border p-1 ${t.panel}`}>
+                    {(
+                      [
+                        ['all', `Бүгд (${products.length})`],
+                        ['low', `Бага үлдэгдэл (${lowStockProducts.length})`],
+                        ['out', `Дууссан (${outOfStockCount})`],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setInventoryStockFilter(val)}
+                        className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                          inventoryStockFilter === val ? t.navActive : t.textMuted
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -3340,7 +3735,139 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </form>
               )}
 
-              {/* Inventory Table */}
+              {/* 2.1 Inventory List OR Quick Size × Stock Matrix */}
+              {inventoryViewMode === 'matrix' ? (
+                <div className={`space-y-4 rounded-xl border p-5 ${t.card}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3 border-[rgba(132,124,250,0.16)]">
+                    <div>
+                      <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                        Размер × Үлдэгдлийн шуурхай матриц
+                      </h3>
+                      <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                        Размер тус бүрийн тоог шууд + / - товчоор өөрчилж Firestore-д хадгална уу.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 text-xs">
+                      <span className={t.textMuted}>
+                        Нийт нөөц:{' '}
+                        <strong className={`font-mono-data ${t.textPrimary}`}>
+                          {inventorySummary.totalUnits}ш
+                        </strong>
+                      </span>
+                      <span className={t.textMuted}>
+                        Нийт үнийн дүн:{' '}
+                        <strong className={`font-mono-data ${t.accentText}`}>
+                          {formatCurrency(inventorySummary.totalValue)}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    {filteredInventoryProducts.map((product) => {
+                      const sizes = product.sizes.length > 0 ? product.sizes : ['OS'];
+                      const totalStock = getTotalProductStock(product);
+                      return (
+                        <div
+                          key={product.id}
+                          className={`flex flex-col gap-3 rounded-lg border p-3.5 lg:flex-row lg:items-center lg:justify-between ${t.subCard}`}
+                        >
+                          <div className="flex items-center gap-3 min-w-[220px]">
+                            <div className="flex h-11 w-9 shrink-0 items-center justify-center overflow-hidden rounded border border-[rgba(132,124,250,0.24)] bg-[#060616] p-0.5">
+                              {product.imageUrl ? (
+                                <img
+                                  src={product.imageUrl}
+                                  alt={product.name}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-contain"
+                                />
+                              ) : (
+                                <MotifRenderer motifType={product.motifType} className="h-6 w-6" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className={`truncate text-xs font-semibold ${t.textPrimary}`}>
+                                {product.name}
+                              </p>
+                              <p className={`font-mono-data text-[11px] ${t.textMuted}`}>
+                                {product.sku} · Нийт {totalStock}ш
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {sizes.map((sz) => {
+                              const qty = getSizeStock(product, sz);
+                              const cellColor =
+                                qty <= 0
+                                  ? calmLight
+                                    ? 'border-rose-300 bg-rose-50 text-rose-800'
+                                    : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                                  : qty <= 3
+                                  ? calmLight
+                                    ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                    : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                                  : calmLight
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200';
+                              return (
+                                <div
+                                  key={sz}
+                                  className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs ${cellColor}`}
+                                >
+                                  <span className="font-mono-data font-semibold">{sz}</span>
+                                  <button
+                                    type="button"
+                                    disabled={busyAction || qty <= 0}
+                                    onClick={() => void handleQuickSizeStockDelta(product, sz, -1)}
+                                    aria-label={`${product.name} ${sz} хасах 1`}
+                                    className="rounded p-0.5 hover:bg-black/15 disabled:opacity-30 cursor-pointer"
+                                  >
+                                    <Minus className="h-3 w-3" aria-hidden="true" />
+                                  </button>
+                                  <span className="font-mono-data min-w-[20px] text-center font-bold">
+                                    {qty}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={busyAction}
+                                    onClick={() => void handleQuickSizeStockDelta(product, sz, 1)}
+                                    aria-label={`${product.name} ${sz} нэмэх 1`}
+                                    className="rounded p-0.5 hover:bg-black/15 disabled:opacity-30 cursor-pointer"
+                                  >
+                                    <Plus className="h-3 w-3" aria-hidden="true" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProductDraft(draftFromProduct(product));
+                                setPrevPrimaryImageUrl(null);
+                                setPrimaryUrlInput('');
+                                setGalleryUrlInput('');
+                                setEditorMode('edit');
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              className={`ml-1 inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                            >
+                              <Edit3 className="h-3 w-3" aria-hidden="true" />
+                              <span>Засах</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {filteredInventoryProducts.length === 0 && (
+                      <p className={`py-8 text-center text-xs ${t.textMuted}`}>
+                        Шүүлтэд тохирох хувцас олдсонгүй.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : (
               <div className={`overflow-x-auto rounded-xl border ${t.card}`}>
                 <table className="w-full text-left text-[13px]">
                   <thead>
@@ -3568,6 +4095,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
           )}
 
@@ -4610,5 +5138,172 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </main>
       </div>
     </div>
+
+    {/* 2.2 Printable Packing Slip / Courier Label Modal */}
+    {printableOrder && (() => {
+      const cityLower = printableOrder.city.trim().toLowerCase();
+      const isRural =
+        !cityLower.includes('улаанбаатар') &&
+        !cityLower.includes('ulaanbaatar') &&
+        cityLower !== 'ub' &&
+        cityLower !== 'уб';
+      const slipText = [
+        `ZYVESQUE · ${printableOrder.orderNumber} (${isRural ? 'ОРОН НУТАГ' : 'УЛААНБААТАР'})`,
+        `Хүлээн авагч: ${printableOrder.customerName}`,
+        `Утас: ${printableOrder.customerPhone}`,
+        `Хаяг: ${printableOrder.shippingAddress}, ${printableOrder.city}`,
+        'Бараа:',
+        ...printableOrder.items.map((it) => `- ${it.quantity}x ${it.name} (${it.size})`),
+        `Нийт дүн: ${formatCurrency(printableOrder.total)} (${getOrderStatusLabel(printableOrder.status, contentForm)})`,
+      ].join('\n');
+
+      const slipContent = (
+        <div className="rounded-lg border-2 border-slate-900 bg-white p-6 text-slate-900">
+          <div className="flex items-start justify-between border-b-2 border-slate-900 pb-4">
+            <div>
+              <p className="text-xl font-bold tracking-widest">ZYVESQUE</p>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                ХҮРГЭЛТИЙН ШОШГО &amp; ПАДААН
+              </p>
+            </div>
+            <div className="text-right">
+              <span className="inline-block rounded border border-slate-900 bg-slate-900 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                {isRural ? 'ОРОН НУТАГ' : 'УЛААНБААТАР ХОТ'}
+              </span>
+              <p className="font-mono-data mt-1 text-sm font-bold">{printableOrder.orderNumber}</p>
+              <p className="font-mono-data text-[11px] text-slate-600">
+                {new Date(printableOrder.createdAtMs).toLocaleDateString()}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-4 border-b border-slate-300 pb-4 sm:grid-cols-2">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                ХҮЛЭЭН АВАГЧ
+              </p>
+              <p className="mt-1 text-base font-bold">{printableOrder.customerName}</p>
+              <p className="font-mono-data text-base font-bold">{printableOrder.customerPhone}</p>
+              <p className="text-xs text-slate-600">{printableOrder.customerEmail}</p>
+            </div>
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                ХҮРГЭЛТИЙН ХАЯГ
+              </p>
+              <p className="mt-1 text-sm font-semibold">{printableOrder.city}</p>
+              <p className="text-xs leading-relaxed text-slate-800">
+                {printableOrder.shippingAddress}
+                {printableOrder.postalCode && printableOrder.postalCode !== '00000'
+                  ? ` (${printableOrder.postalCode})`
+                  : ''}
+              </p>
+            </div>
+          </div>
+
+          <table className="mt-4 w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-300 text-[10px] uppercase tracking-wider text-slate-600">
+                <th className="py-1.5">Загвар / SKU</th>
+                <th className="py-1.5">Размер</th>
+                <th className="py-1.5 text-center">Тоо</th>
+                <th className="py-1.5 text-right">Дүн</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {printableOrder.items.map((item, idx) => (
+                <tr key={`${item.sku}-${idx}`}>
+                  <td className="py-2 font-medium">
+                    {item.name} <span className="font-mono-data text-[10px] text-slate-500">({item.sku})</span>
+                  </td>
+                  <td className="font-mono-data py-2 font-bold">{item.size}</td>
+                  <td className="font-mono-data py-2 text-center font-bold">{item.quantity}</td>
+                  <td className="font-mono-data py-2 text-right">
+                    {formatCurrency(item.unitPrice * item.quantity)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <div className="mt-4 flex flex-col justify-between gap-3 border-t-2 border-slate-900 pt-3 sm:flex-row sm:items-end">
+            <div className="text-xs text-slate-700">
+              <p>
+                Төлбөр:{' '}
+                <strong>{getOrderStatusLabel(printableOrder.status, contentForm)}</strong>
+              </p>
+              <p className="font-mono-data text-[11px] text-slate-600">
+                Утга: {printableOrder.bankTransferRef} ({printableOrder.senderBankName})
+              </p>
+              {(printableOrder.transferNote || printableOrder.adminNotes) && (
+                <p className="mt-1 text-[11px]">
+                  Тэмдэглэл: {printableOrder.adminNotes ?? printableOrder.transferNote}
+                </p>
+              )}
+            </div>
+            <div className="text-right text-xs">
+              <p>Хүргэлт: {printableOrder.shippingFee === 0 ? 'Үнэгүй' : formatCurrency(printableOrder.shippingFee)}</p>
+              <p className="font-mono-data text-base font-bold">
+                Нийт: {formatCurrency(printableOrder.total)}
+              </p>
+            </div>
+          </div>
+        </div>
+      );
+
+      return (
+        <>
+          {/* On-screen preview modal */}
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Хүргэлтийн шошго хэвлэх"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm print:hidden"
+          >
+            <div className="w-full max-w-2xl space-y-4 rounded-xl border border-slate-700 bg-[#181B26] p-5 shadow-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">
+                  Хүргэлтийн шошго · {printableOrder.orderNumber}
+                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('slip', slipText)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                  >
+                    {copiedKey === 'slip' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{copiedKey === 'slip' ? 'Хуулагдлаа' : 'Курьерт хуулах'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                  >
+                    <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Хэвлэх</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintableOrder(null)}
+                    aria-label="Цонх хаах"
+                    className={`rounded-lg p-1.5 cursor-pointer ${t.btnSecondary}`}
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              {slipContent}
+            </div>
+          </div>
+
+          {/* Print-only clean sheet */}
+          <div className="hidden print:block">{slipContent}</div>
+        </>
+      );
+    })()}
+    </>
   );
 };

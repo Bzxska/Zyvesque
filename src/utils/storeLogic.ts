@@ -1689,6 +1689,179 @@ export function sanitizeCustomTexts(raw: unknown): CustomTextBlock[] | undefined
   return out.length > 0 ? out : undefined;
 }
 
+export interface StatusFunnelStats {
+  totalOrders: number;
+  pendingCount: number;
+  verifiedCount: number;
+  shippedCount: number;
+  cancelledCount: number;
+  confirmedCount: number;
+  conversionRatePct: number;
+  pendingRatePct: number;
+  cancellationRatePct: number;
+  fulfillmentRatePct: number;
+}
+
+export function computeStatusFunnelStats(orders: Order[]): StatusFunnelStats {
+  const totalOrders = orders.length;
+  let pendingCount = 0;
+  let verifiedCount = 0;
+  let shippedCount = 0;
+  let cancelledCount = 0;
+
+  for (const o of orders) {
+    if (o.status === 'pending_verification') pendingCount += 1;
+    else if (o.status === 'verified') verifiedCount += 1;
+    else if (o.status === 'shipped') shippedCount += 1;
+    else if (o.status === 'cancelled') cancelledCount += 1;
+  }
+
+  const confirmedCount = verifiedCount + shippedCount;
+  const conversionRatePct =
+    totalOrders > 0 ? Math.round((confirmedCount / totalOrders) * 100) : 0;
+  const pendingRatePct =
+    totalOrders > 0 ? Math.round((pendingCount / totalOrders) * 100) : 0;
+  const cancellationRatePct =
+    totalOrders > 0 ? Math.round((cancelledCount / totalOrders) * 100) : 0;
+  const fulfillmentRatePct =
+    confirmedCount > 0 ? Math.round((shippedCount / confirmedCount) * 100) : 0;
+
+  return {
+    totalOrders,
+    pendingCount,
+    verifiedCount,
+    shippedCount,
+    cancelledCount,
+    confirmedCount,
+    conversionRatePct,
+    pendingRatePct,
+    cancellationRatePct,
+    fulfillmentRatePct,
+  };
+}
+
+export interface SizeDemandStat {
+  size: string;
+  soldUnits: number;
+  soldRevenue: number;
+  currentStock: number;
+}
+
+const SIZE_DISPLAY_ORDER = [
+  'XS',
+  'S',
+  'M',
+  'L',
+  'XL',
+  'XXL',
+  '28',
+  '30',
+  '32',
+  '34',
+  '36',
+  'OS',
+];
+
+export function computeSizeDemandStats(
+  orders: Order[],
+  products: Product[]
+): SizeDemandStat[] {
+  const map = new Map<
+    string,
+    { size: string; soldUnits: number; soldRevenue: number; currentStock: number }
+  >();
+
+  const ensureEntry = (rawSize: string) => {
+    const clean = rawSize.trim().toUpperCase() || 'OS';
+    let entry = map.get(clean);
+    if (!entry) {
+      entry = { size: clean, soldUnits: 0, soldRevenue: 0, currentStock: 0 };
+      map.set(clean, entry);
+    }
+    return entry;
+  };
+
+  for (const product of products) {
+    const sizes = product.sizes.length > 0 ? product.sizes : ['OS'];
+    const synced = syncSizeStockDraft(sizes, product.sizeStock, product.stock);
+    for (const sz of sizes) {
+      const entry = ensureEntry(sz);
+      entry.currentStock += Math.max(0, Math.floor(synced[sz] ?? 0));
+    }
+  }
+
+  for (const order of orders) {
+    if (order.status === 'cancelled') continue;
+    for (const item of order.items) {
+      const entry = ensureEntry(item.size);
+      const qty = Math.max(0, Math.floor(item.quantity));
+      entry.soldUnits += qty;
+      entry.soldRevenue += Math.round(item.unitPrice * qty);
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    const idxA = SIZE_DISPLAY_ORDER.indexOf(a.size);
+    const idxB = SIZE_DISPLAY_ORDER.indexOf(b.size);
+    if (idxA >= 0 && idxB >= 0) return idxA - idxB;
+    if (idxA >= 0) return -1;
+    if (idxB >= 0) return 1;
+    return a.size.localeCompare(b.size);
+  });
+}
+
+export interface CustomerOrderHistory {
+  totalOrders: number;
+  activeOrdersCount: number;
+  lifetimeSpend: number;
+  verifiedSpend: number;
+  isRepeatCustomer: boolean;
+  previousOrders: Order[];
+}
+
+export function computeCustomerOrderHistory(
+  orders: Order[],
+  targetOrder: Pick<Order, 'id' | 'customerPhone' | 'customerEmail'>
+): CustomerOrderHistory {
+  const targetPhone = normalizePhoneDigits(targetOrder.customerPhone);
+  const targetEmail = targetOrder.customerEmail.trim().toLowerCase();
+
+  const matching = orders
+    .filter((o) => {
+      const phoneMatch =
+        targetPhone.length >= 6 && normalizePhoneDigits(o.customerPhone) === targetPhone;
+      const emailMatch =
+        targetEmail.length >= 4 && o.customerEmail.trim().toLowerCase() === targetEmail;
+      return phoneMatch || emailMatch;
+    })
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+  let activeOrdersCount = 0;
+  let lifetimeSpend = 0;
+  let verifiedSpend = 0;
+
+  for (const o of matching) {
+    if (o.status === 'cancelled') continue;
+    activeOrdersCount += 1;
+    lifetimeSpend += o.total;
+    if (o.status === 'verified' || o.status === 'shipped') {
+      verifiedSpend += o.total;
+    }
+  }
+
+  const previousOrders = matching.filter((o) => o.id !== targetOrder.id);
+
+  return {
+    totalOrders: matching.length,
+    activeOrdersCount,
+    lifetimeSpend: Math.round(lifetimeSpend * 100) / 100,
+    verifiedSpend: Math.round(verifiedSpend * 100) / 100,
+    isRepeatCustomer: matching.length > 1,
+    previousOrders,
+  };
+}
+
+
 
 
 
