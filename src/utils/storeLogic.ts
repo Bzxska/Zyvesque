@@ -49,6 +49,10 @@ const LEGACY_SITE_CONTENT_DEFAULTS: Partial<Record<keyof SiteContent, string>> =
   featuredKicker: '01. ZYVESQUE ЦУВРАЛ 04',
   collectionKicker: 'БҮРЭН КАТАЛОГ · ЦУВРАЛ 04',
   cartEmptyBody: 'Банкны шилжүүлгээр захиалахын тулд Цуврал 04-ийн загваруудаас нэмнэ үү.',
+  footerTagline: 'Техник Стритвэр · Шууд Банкны Шилжүүлэг · © 2026 ZYVESQUE LLC',
+  noRefundPolicyTitle: 'Буцаалтын бодлого · Буцаах боломжгүй',
+  noRefundPolicyText:
+    'Бүх захиалга эцсийн борлуулалт бөгөөд төлбөр шилжүүлсний дараа бараа буцаах, мөнгө буцаан олголт хийгдэхгүй тул хэмжээ, загвараа захиалахаас өмнө сайтар шалгана уу.',
 };
 
 export function mergeSiteContent(partial?: Partial<SiteContent> | null): SiteContent {

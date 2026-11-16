@@ -99,6 +99,7 @@ interface AdminDashboardProps {
   user: User | null;
   isAdmin: boolean;
   authReady: boolean;
+  authError?: string | null;
   adminOrders: Order[];
   products: Product[];
   storeConfig: StoreConfig;
@@ -133,7 +134,7 @@ const CONTENT_FIELDS: ContentFieldMeta[] = [
   { key: 'navSizing', group: 'nav', label: 'Дээд цэс: Хэмжээ' },
   { key: 'navTracker', group: 'nav', label: 'Дээд цэс: Захиалга шалгах' },
   { key: 'navCartLabel', group: 'nav', label: 'Дээд цэс: Сагс товч' },
-  { key: 'footerTagline', group: 'nav', label: 'Хөл хэсэг: Брэндийн тайлбар' },
+  { key: 'footerTagline', group: 'nav', label: 'Хөл хэсэг: Брэндийн тайлбар', multiline: true },
   { key: 'instagramHandle', group: 'nav', label: 'Instagram: Хаягийн нэр (ж.нь @zyvesque)' },
   { key: 'instagramUrl', group: 'nav', label: 'Instagram: Бүтэн холбоос (https://instagram.com/...)' },
 
@@ -254,8 +255,14 @@ const CONTENT_FIELDS: ContentFieldMeta[] = [
   { key: 'cartReceiptBadge', group: 'checkout', label: 'Захиалгын баримт: Дээд шошго' },
   { key: 'cartReceiptTrackBtn', group: 'checkout', label: 'Захиалгын баримт: Хянах товч' },
   { key: 'cartReceiptContinueBtn', group: 'checkout', label: 'Захиалгын баримт: Үргэлжлүүлэх товч' },
-  { key: 'noRefundPolicyTitle', group: 'checkout', label: 'Бодлого: Буцаахгүй нөхцөл гарчиг' },
-  { key: 'noRefundPolicyText', group: 'checkout', label: 'Бодлого: Буцаахгүй нөхцөл тайлбар', multiline: true },
+  { key: 'noRefundPolicyTitle', group: 'checkout', label: 'Бодлого: Буцаалтын бодлого гарчиг' },
+  { key: 'noRefundPolicyText', group: 'checkout', label: 'Бодлого: Товч хураангуй', multiline: true },
+  { key: 'returnPolicyEligibilityTitle', group: 'checkout', label: 'Бодлого 1: Буцаалт хүлээн авах гарчиг' },
+  { key: 'returnPolicyEligibilityBody', group: 'checkout', label: 'Бодлого 1: Буцаалт хүлээн авах нөхцөл', multiline: true },
+  { key: 'returnPolicyNonReturnableTitle', group: 'checkout', label: 'Бодлого 2: Буцаах боломжгүй гарчиг' },
+  { key: 'returnPolicyNonReturnableBody', group: 'checkout', label: 'Бодлого 2: Буцаах боломжгүй нөхцөл', multiline: true },
+  { key: 'returnPolicyContactTitle', group: 'checkout', label: 'Бодлого 3: Холбоо барих гарчиг' },
+  { key: 'returnPolicyContactBody', group: 'checkout', label: 'Бодлого 3: Холбоо барих мэдээлэл', multiline: true },
 
   // Хянагч & Төлөв
   { key: 'trackerTitle', group: 'tracker', label: 'Захиалга хянагч: Гарчиг' },
@@ -404,6 +411,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   user,
   isAdmin,
   authReady,
+  authError,
   adminOrders,
   products,
   storeConfig,
@@ -704,6 +712,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <p className={`mt-6 text-xs ${t.textMuted}`}>Эрх шалгаж байна...</p>
             ) : (
               <>
+                {authError && (
+                  <div role="alert" className={`mt-5 rounded-lg border p-3 text-left text-xs leading-relaxed ${t.toastErr}`}>
+                    {authError}
+                  </div>
+                )}
+
                 {user && !isAdmin && (
                   <div role="alert" className={`mt-5 rounded-lg border p-3 text-xs ${t.toastErr}`}>
                     Хандах эрхгүй: <span className="font-mono-data">{user.email}</span> нь админ

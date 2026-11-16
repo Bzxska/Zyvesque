@@ -271,6 +271,12 @@ export interface SiteContent {
   cartReceiptContinueBtn: string;
   noRefundPolicyTitle: string;
   noRefundPolicyText: string;
+  returnPolicyEligibilityTitle: string;
+  returnPolicyEligibilityBody: string;
+  returnPolicyNonReturnableTitle: string;
+  returnPolicyNonReturnableBody: string;
+  returnPolicyContactTitle: string;
+  returnPolicyContactBody: string;
 
   trackerTitle: string;
   trackerGuestSubtitle: string;

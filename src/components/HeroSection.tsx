@@ -155,6 +155,12 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               </div>
               <p className="text-xs leading-relaxed text-[#E2E0F5] sm:text-sm">
                 {siteContent.heroRightNote}
+                {!siteContent.heroRightNote.includes('Орон нутаг') && (
+                  <>
+                    {' '}
+                    <span className="font-medium text-[#C6C0FF]">· Орон нутагруу хүргэнэ.</span>
+                  </>
+                )}
               </p>
             </div>
           </div>

@@ -82,6 +82,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   // Storefront data
   const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
@@ -338,9 +339,22 @@ export default function App() {
   };
 
   const handleSignInGoogle = async (): Promise<User | null> => {
+    setAuthError(null);
     try {
       return await signInWithGoogle();
-    } catch {
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = window.location.hostname;
+        setAuthError(
+          `Энэ домэйн (${host}) Firebase Auth зөвшөөрөгдсөн домэйн жагсаалтад ороогүй байна. Firebase Console → Authentication → Settings → Authorized domains хэсэгт «${host}»-г нэмнэ үү.`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('Хөтчийн pop-up цонх хаагдсан байна. Pop-up зөвшөөрөөд дахин оролдоно уу.');
+      } else if (code && code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        setAuthError(`Нэвтрэхэд алдаа гарлаа (${code}).`);
+      }
       return null;
     }
   };
@@ -437,6 +451,7 @@ export default function App() {
         user={user}
         isAdmin={isAdmin}
         authReady={authReady}
+        authError={authError}
         adminOrders={adminOrders}
         products={products}
         storeConfig={storeConfig}
@@ -528,12 +543,8 @@ export default function App() {
           <div className="mx-auto flex max-w-[1280px] flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
             <div>
               <ZyvesqueNavbarLogo className="h-11 w-auto" />
-              <p className="mt-2 text-xs text-[#A4A4C8]">
+              <p className="mt-2 whitespace-pre-line font-mono-data text-xs leading-relaxed text-[#A4A4C8]">
                 {siteContent.footerTagline}
-              </p>
-              <p className="mt-1.5 max-w-xl text-[11px] leading-relaxed text-[#8A8AB2]">
-                <span className="font-semibold text-[#C6C0FF]">{siteContent.noRefundPolicyTitle}:</span>{' '}
-                {siteContent.noRefundPolicyText}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-6 text-xs text-[#A4A4C8]">

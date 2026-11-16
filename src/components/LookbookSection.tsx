@@ -1,6 +1,14 @@
 import React from 'react';
 import { Check, Landmark, ShieldAlert, ShieldCheck, ShoppingBag, Truck } from 'lucide-react';
 import type { SiteContent, StoreConfig } from '../types/store';
+import {
+  ChromeChainStarMotif,
+  ChromeSpikeStar,
+  FluidIridescentWave,
+  LiquidOrbEmblem,
+  ReticleCrest,
+  WireframeEyeGlyph,
+} from './ChromeMotifs';
 
 interface LookbookSectionProps {
   siteContent: SiteContent;
@@ -33,32 +41,95 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
               {siteContent.lookbookIntro}
             </p>
 
-            <ol className="mt-8 space-y-5 border-t border-[rgba(132,124,250,0.18)] pt-6">
-              <li>
-                <p className="text-sm font-semibold text-[#F2F0FA]">
-                  {siteContent.lookbookStep1Title}
+            {/* Visual Sculptural Chrome Composition with Rural Delivery Notice */}
+            <div className="reticle-frame cosmic-glass relative mt-7 flex min-h-[260px] flex-col items-center justify-between overflow-hidden rounded-md border border-[rgba(132,124,250,0.22)] bg-[radial-gradient(circle_at_50%_54%,rgba(88,72,242,0.24),rgba(7,6,22,0.88)_72%)] px-6 pt-4 pb-6">
+              {/* Top notice */}
+              <div className="relative z-10 flex w-full items-center justify-center gap-2 border-b border-[rgba(132,124,250,0.16)] pb-3">
+                <Truck className="h-3.5 w-3.5 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
+                <p className="text-xs font-semibold tracking-wide text-[#EFE0F7]">
+                  Орон нутаг руу хүргэлттэй
                 </p>
-                <p className="mt-1 text-xs leading-relaxed text-[#A4A4C8]">
-                  {siteContent.lookbookStep1Body}
-                </p>
-              </li>
-              <li>
-                <p className="text-sm font-semibold text-[#F2F0FA]">
-                  {siteContent.lookbookStep2Title}
-                </p>
-                <p className="mt-1 text-xs leading-relaxed text-[#A4A4C8]">
-                  {siteContent.lookbookStep2Body}
-                </p>
-              </li>
-              <li>
-                <p className="text-sm font-semibold text-[#F2F0FA]">
-                  {siteContent.lookbookStep3Title}
-                </p>
-                <p className="mt-1 text-xs leading-relaxed text-[#A4A4C8]">
-                  {siteContent.lookbookStep3Body}
-                </p>
-              </li>
-            </ol>
+              </div>
+
+              {/* Subtle perspective wireframe grid floor */}
+              <div aria-hidden="true" className="y2k-perspective-grid pointer-events-none absolute inset-x-0 bottom-0 h-28 opacity-25" />
+
+              {/* Orbital concentric rings */}
+              <svg
+                viewBox="0 0 360 220"
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full opacity-65"
+              >
+                <ellipse
+                  cx="180"
+                  cy="118"
+                  rx="148"
+                  ry="48"
+                  transform="rotate(-14 180 118)"
+                  fill="none"
+                  stroke="#8E82FA"
+                  strokeOpacity="0.38"
+                  strokeWidth="1"
+                  strokeDasharray="4 6"
+                />
+                <ellipse
+                  cx="180"
+                  cy="118"
+                  rx="116"
+                  ry="82"
+                  transform="rotate(18 180 118)"
+                  fill="none"
+                  stroke="#EFE0F7"
+                  strokeOpacity="0.22"
+                  strokeWidth="1"
+                />
+                <circle
+                  cx="62"
+                  cy="54"
+                  r="2"
+                  fill="#EFE0F7"
+                  opacity="0.7"
+                />
+                <circle
+                  cx="306"
+                  cy="176"
+                  r="2.5"
+                  fill="#A9A0FF"
+                  opacity="0.75"
+                />
+              </svg>
+
+              {/* Floating chrome artifact objects */}
+              <div aria-hidden="true" className="relative z-10 my-4 flex w-full items-center justify-between gap-3 px-2 sm:px-4">
+                <div className="flex flex-col items-center gap-4">
+                  <div className="y2k-float-slow flex h-16 w-16 items-center justify-center rounded-full border border-[rgba(132,124,250,0.28)] bg-[#060616]/80 p-2 shadow-[0_8px_24px_rgba(60,44,224,0.32)]">
+                    <ChromeSpikeStar className="h-11 w-11" />
+                  </div>
+                  <WireframeEyeGlyph className="h-5 w-11 text-[#A9A0FF]/70" />
+                </div>
+
+                <div className="relative flex items-center justify-center">
+                  <div className="y2k-orbit-slow pointer-events-none absolute h-40 w-40 rounded-full border border-dashed border-[#A9A0FF]/35" />
+                  <div className="y2k-orbit-reverse pointer-events-none absolute h-32 w-32 rounded-full border border-[#5848F2]/40" />
+                  <div className="relative flex h-28 w-28 items-center justify-center rounded-full border border-[rgba(169,160,255,0.35)] bg-[#070618]/90 p-2 shadow-[0_0_40px_rgba(88,72,242,0.45)]">
+                    <LiquidOrbEmblem className="h-24 w-24" />
+                  </div>
+                </div>
+
+                <div className="flex flex-col items-center gap-4">
+                  <div className="y2k-float-slow flex h-16 w-16 items-center justify-center rounded-full border border-[rgba(132,124,250,0.28)] bg-[#060616]/80 p-2 shadow-[0_8px_24px_rgba(60,44,224,0.32)]">
+                    <ChromeChainStarMotif className="h-11 w-11" />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <ReticleCrest className="h-8 w-8 opacity-80" />
+                    <FluidIridescentWave className="h-8 w-8 opacity-85" />
+                  </div>
+                </div>
+              </div>
+
+              {/* Bottom hairline geometric checker strip */}
+              <div aria-hidden="true" className="checker-strip pointer-events-none absolute bottom-3 left-6 right-6 h-1.5 opacity-45" />
+            </div>
           </div>
 
           {/* Right: Visual 3-Step Buying Flow Cards */}
@@ -179,17 +250,48 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
           </div>
         </div>
 
-        {/* No Refund Policy Notice */}
-        <div className="cosmic-panel mt-8 flex flex-col gap-2 rounded-md border border-[rgba(132,124,250,0.24)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2.5">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
-            <span className="text-xs font-semibold text-[#EFE0F7]">
-              {siteContent.noRefundPolicyTitle}
-            </span>
+        {/* Return Policy & Contact Section */}
+        <div
+          id="return-policy"
+          className="cosmic-panel mt-10 rounded-md border border-[rgba(132,124,250,0.24)] p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(132,124,250,0.16)] pb-4">
+            <div className="flex items-center gap-2.5">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
+              <h3 className="font-display text-xl font-semibold text-[#F2F0FA]">
+                {siteContent.noRefundPolicyTitle}
+              </h3>
+            </div>
           </div>
-          <p className="text-xs leading-relaxed text-[#A4A4C8] sm:max-w-2xl sm:text-right">
-            {siteContent.noRefundPolicyText}
-          </p>
+
+          <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-3">
+            <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
+              <h4 className="text-xs font-semibold text-[#EFE0F7]">
+                {siteContent.returnPolicyEligibilityTitle}
+              </h4>
+              <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]">
+                {siteContent.returnPolicyEligibilityBody}
+              </p>
+            </div>
+
+            <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
+              <h4 className="text-xs font-semibold text-[#EFE0F7]">
+                {siteContent.returnPolicyNonReturnableTitle}
+              </h4>
+              <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]">
+                {siteContent.returnPolicyNonReturnableBody}
+              </p>
+            </div>
+
+            <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
+              <h4 className="text-xs font-semibold text-[#EFE0F7]">
+                {siteContent.returnPolicyContactTitle}
+              </h4>
+              <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]">
+                {siteContent.returnPolicyContactBody}
+              </p>
+            </div>
+          </div>
         </div>
       </div>
     </section>

@@ -580,6 +580,37 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <p className="mt-1 text-[11px] leading-relaxed text-[#B4B4D8]">
                     {siteContent.noRefundPolicyText}
                   </p>
+                  <details className="mt-2 border-t border-[rgba(132,124,250,0.15)] pt-2 text-[11px] text-[#B4B4D8]">
+                    <summary className="cursor-pointer font-medium text-[#A9A0FF] hover:text-[#EFE0F7]">
+                      Буцаалтын дэлгэрэнгүй нөхцөл ба холбоо барих
+                    </summary>
+                    <div className="mt-2 space-y-2.5">
+                      <div>
+                        <p className="font-semibold text-[#EFE0F7]">
+                          {siteContent.returnPolicyEligibilityTitle}
+                        </p>
+                        <p className="mt-1 whitespace-pre-line leading-relaxed">
+                          {siteContent.returnPolicyEligibilityBody}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="font-semibold text-[#EFE0F7]">
+                          {siteContent.returnPolicyNonReturnableTitle}
+                        </p>
+                        <p className="mt-1 whitespace-pre-line leading-relaxed">
+                          {siteContent.returnPolicyNonReturnableBody}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="font-semibold text-[#EFE0F7]">
+                          {siteContent.returnPolicyContactTitle}
+                        </p>
+                        <p className="mt-1 whitespace-pre-line leading-relaxed">
+                          {siteContent.returnPolicyContactBody}
+                        </p>
+                      </div>
+                    </div>
+                  </details>
                 </div>
 
                 <div

@@ -406,7 +406,8 @@ test('mergeSiteContent overrides supplied non-empty strings and falls back to de
   const fullDefault = mergeSiteContent(undefined);
   assert.equal(fullDefault.navCollection, 'Цуглуулга');
   assert.equal(fullDefault.navLookbook, 'Захиалах заавар');
-  assert.ok(fullDefault.footerTagline.includes('ZYVESQUE'));
+  assert.ok(fullDefault.footerTagline.includes("N47°55'06.680''"));
+  assert.ok(fullDefault.footerTagline.toLowerCase().includes('zyvesque'));
   assert.equal(getCategoryLabel('Outerwear', fullDefault), 'Гадуур хувцас');
   assert.equal(getOrderStatusLabel('pending_verification', fullDefault), 'Шалгагдаж байна');
 
