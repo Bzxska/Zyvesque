@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignCenterHorizontal,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -7,6 +8,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Magnet,
   Minus,
   Move,
   PanelBottom,
@@ -28,14 +30,24 @@ import type {
   TextStyleOverride,
 } from '../types/store';
 import {
+  type DeletedTextSnapshot,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
   TEXT_OFFSET_LIMIT,
+  createDeletedCustomTextSnapshot,
+  createDeletedFieldSnapshot,
+  hasVisibleText,
   mergeSiteContent,
   sanitizeCustomTexts,
   sanitizeTextOffsets,
   sanitizeTextStyles,
 } from '../utils/storeLogic';
+import {
+  type AlignerGuide,
+  type DocBox,
+  computeDragSnap,
+  createDocBox,
+} from '../utils/textAlignment';
 
 export type StorefrontView = 'store' | 'collection' | 'sizing';
 
@@ -85,6 +97,7 @@ export function buildFontFamilyCSS(
 
 interface VisualEditorContextValue {
   isEditMode: boolean;
+  snapEnabled: boolean;
   selection: EditorSelection | null;
   content: SiteContent;
   offsets: Record<string, TextOffset>;
@@ -94,10 +107,12 @@ interface VisualEditorContextValue {
   selectCustomText: (id: string) => void;
   setFieldOffset: (field: keyof SiteContent, offset: TextOffset) => void;
   updateCustomText: (id: string, patch: Partial<CustomTextBlock>) => void;
+  setActiveGuides: (guides: AlignerGuide[]) => void;
 }
 
 const VisualEditorContext = createContext<VisualEditorContextValue>({
   isEditMode: false,
+  snapEnabled: true,
   selection: null,
   content: DEFAULT_SITE_CONTENT,
   offsets: {},
@@ -107,10 +122,30 @@ const VisualEditorContext = createContext<VisualEditorContextValue>({
   selectCustomText: () => {},
   setFieldOffset: () => {},
   updateCustomText: () => {},
+  setActiveGuides: () => {},
 });
 
 export function useVisualEditor(): VisualEditorContextValue {
   return useContext(VisualEditorContext);
+}
+
+function collectPageTextBoxes(excludeEl: HTMLElement): DocBox[] {
+  if (typeof document === 'undefined') return [];
+  const scrollX = window.scrollX;
+  const scrollY = window.scrollY;
+  const nodes = document.querySelectorAll<HTMLElement>('[data-editable-field], [data-custom-text-id]');
+  const out: DocBox[] = [];
+  nodes.forEach((node) => {
+    if (node === excludeEl || excludeEl.contains(node) || node.contains(excludeEl)) return;
+    const rect = node.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    const id =
+      node.getAttribute('data-editable-field') ??
+      node.getAttribute('data-custom-text-id') ??
+      `el-${out.length}`;
+    out.push(createDocBox(id, rect, scrollX, scrollY));
+  });
+  return out;
 }
 
 interface VisualEditorProviderProps {
@@ -171,6 +206,12 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
   );
 
   const [selection, setSelection] = useState<EditorSelection | null>(null);
+  const [lastDeleted, setLastDeleted] = useState<DeletedTextSnapshot | null>(null);
+  const fieldBaselineRef = useRef<{ key: keyof SiteContent; text: string } | null>(null);
+  const customBaselineRef = useRef<{ id: string; text: string } | null>(null);
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [activeGuides, setActiveGuides] = useState<AlignerGuide[]>([]);
+  const flashTimerRef = useRef<number | null>(null);
   const [dockPosition, setDockPosition] = useState<'bottom' | 'top'>('bottom');
   const [collapsed, setCollapsed] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -199,6 +240,9 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
       setDraftStyles(sanitizeTextStyles(storeConfig.textStyles) ?? {});
       setDraftCustomTexts(sanitizeCustomTexts(storeConfig.customTexts) ?? []);
       setSelection(null);
+      setLastDeleted(null);
+      fieldBaselineRef.current = null;
+      customBaselineRef.current = null;
       setErrorMsg(null);
       setToast(null);
       setCollapsed(false);
@@ -217,15 +261,28 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
   const activeStyles = isEditMode ? draftStyles : committedStyles;
   const activeCustomTexts = isEditMode ? draftCustomTexts : committedCustomTexts;
 
-  const selectField = useCallback((field: keyof SiteContent) => {
-    setSelection({ kind: 'field', key: field });
-    setCollapsed(false);
-  }, []);
+  const selectField = useCallback(
+    (field: keyof SiteContent) => {
+      const current = draftContent[field] ?? '';
+      fieldBaselineRef.current = hasVisibleText(current) ? { key: field, text: current } : null;
+      customBaselineRef.current = null;
+      setSelection({ kind: 'field', key: field });
+      setCollapsed(false);
+    },
+    [draftContent]
+  );
 
-  const selectCustomText = useCallback((id: string) => {
-    setSelection({ kind: 'custom', id });
-    setCollapsed(false);
-  }, []);
+  const selectCustomText = useCallback(
+    (id: string) => {
+      const block = draftCustomTexts.find((b) => b.id === id);
+      customBaselineRef.current =
+        block && hasVisibleText(block.text) ? { id, text: block.text } : null;
+      fieldBaselineRef.current = null;
+      setSelection({ kind: 'custom', id });
+      setCollapsed(false);
+    },
+    [draftCustomTexts]
+  );
 
   const setFieldOffset = useCallback((field: keyof SiteContent, offset: TextOffset) => {
     const clampedX = Math.max(-TEXT_OFFSET_LIMIT, Math.min(TEXT_OFFSET_LIMIT, Math.round(offset.x)));
@@ -322,10 +379,212 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
     setErrorMsg(null);
   }, [currentView, draftCustomTexts.length]);
 
-  const handleDeleteCustomText = useCallback((id: string) => {
-    setDraftCustomTexts((prev) => prev.filter((b) => b.id !== id));
-    setSelection((prev) => (prev?.kind === 'custom' && prev.id === id ? null : prev));
+  const handleDeleteField = useCallback(
+    (field: keyof SiteContent) => {
+      const currentText = draftContent[field] ?? '';
+      const snap = createDeletedFieldSnapshot({
+        key: field,
+        label: SITE_CONTENT_META_MAP[field]?.label ?? field,
+        text: currentText,
+        offset: draftOffsets[field],
+        style: draftStyles[field],
+      });
+      if (snap) {
+        setLastDeleted(snap);
+      }
+      fieldBaselineRef.current = null;
+      setDraftContent((prev) => ({
+        ...prev,
+        [field]: '',
+      }));
+      setDraftOffsets((prev) => {
+        if (!(field in prev)) return prev;
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+      setDraftStyles((prev) => {
+        if (!(field in prev)) return prev;
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+      setSelection((prev) => (prev?.kind === 'field' && prev.key === field ? null : prev));
+    },
+    [draftContent, draftOffsets, draftStyles]
+  );
+
+  const handleFieldTextChange = useCallback(
+    (field: keyof SiteContent, nextValue: string) => {
+      const prevValue = draftContent[field] ?? '';
+      if (hasVisibleText(nextValue)) {
+        if (
+          !fieldBaselineRef.current ||
+          fieldBaselineRef.current.key !== field ||
+          nextValue.length >= fieldBaselineRef.current.text.length
+        ) {
+          fieldBaselineRef.current = { key: field, text: nextValue };
+        }
+      } else if (hasVisibleText(prevValue)) {
+        const rememberedText =
+          fieldBaselineRef.current?.key === field && hasVisibleText(fieldBaselineRef.current.text)
+            ? fieldBaselineRef.current.text
+            : prevValue;
+        const snap = createDeletedFieldSnapshot({
+          key: field,
+          label: SITE_CONTENT_META_MAP[field]?.label ?? field,
+          text: rememberedText,
+          offset: draftOffsets[field],
+          style: draftStyles[field],
+        });
+        if (snap) {
+          setLastDeleted(snap);
+        }
+        fieldBaselineRef.current = null;
+      }
+
+      setDraftContent((prev) => ({
+        ...prev,
+        [field]: nextValue,
+      }));
+    },
+    [draftContent, draftOffsets, draftStyles]
+  );
+
+  const handleCustomTextInputChange = useCallback(
+    (id: string, nextText: string) => {
+      const existing = draftCustomTexts.find((b) => b.id === id);
+      const prevText = existing?.text ?? '';
+      if (hasVisibleText(nextText)) {
+        if (
+          !customBaselineRef.current ||
+          customBaselineRef.current.id !== id ||
+          nextText.length >= customBaselineRef.current.text.length
+        ) {
+          customBaselineRef.current = { id, text: nextText };
+        }
+      } else if (existing && hasVisibleText(prevText)) {
+        const rememberedText =
+          customBaselineRef.current?.id === id && hasVisibleText(customBaselineRef.current.text)
+            ? customBaselineRef.current.text
+            : prevText;
+        const snap = createDeletedCustomTextSnapshot({ ...existing, text: rememberedText });
+        if (snap) {
+          setLastDeleted(snap);
+        }
+        customBaselineRef.current = null;
+      }
+      updateCustomText(id, { text: nextText });
+    },
+    [draftCustomTexts, updateCustomText]
+  );
+
+  const handleDeleteCustomText = useCallback(
+    (id: string) => {
+      const target = draftCustomTexts.find((b) => b.id === id);
+      if (target) {
+        const snap = createDeletedCustomTextSnapshot(target);
+        if (snap) {
+          setLastDeleted(snap);
+        }
+      }
+      customBaselineRef.current = null;
+      setDraftCustomTexts((prev) => prev.filter((b) => b.id !== id));
+      setSelection((prev) => (prev?.kind === 'custom' && prev.id === id ? null : prev));
+    },
+    [draftCustomTexts]
+  );
+
+  const handleRestoreLastDeleted = useCallback(() => {
+    if (!lastDeleted) return;
+    if (lastDeleted.kind === 'field') {
+      const { key, text, offset, style } = lastDeleted;
+      setDraftContent((prev) => ({
+        ...prev,
+        [key]: text,
+      }));
+      if (offset) {
+        setFieldOffset(key, offset);
+      }
+      if (style) {
+        setFieldStyle(key, style);
+      }
+      fieldBaselineRef.current = { key, text };
+      setSelection({ kind: 'field', key });
+      setCollapsed(false);
+    } else {
+      const blockToRestore = lastDeleted.block;
+      setDraftCustomTexts((prev) => [
+        ...prev.filter((b) => b.id !== blockToRestore.id),
+        blockToRestore,
+      ]);
+      if (blockToRestore.view !== currentView) {
+        onSwitchView(blockToRestore.view);
+      }
+      customBaselineRef.current = { id: blockToRestore.id, text: blockToRestore.text };
+      setSelection({ kind: 'custom', id: blockToRestore.id });
+      setCollapsed(false);
+    }
+    setLastDeleted(null);
+  }, [currentView, lastDeleted, onSwitchView, setFieldOffset, setFieldStyle]);
+
+  const flashGuides = useCallback((guides: AlignerGuide[]) => {
+    if (flashTimerRef.current) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    setActiveGuides(guides);
+    if (guides.length > 0) {
+      flashTimerRef.current = window.setTimeout(() => {
+        setActiveGuides([]);
+        flashTimerRef.current = null;
+      }, 900);
+    }
   }, []);
+
+  const alignSelectedCenterHorizontal = useCallback(() => {
+    if (!selection || typeof document === 'undefined') return;
+    const pageCenterX = document.documentElement.clientWidth / 2 + window.scrollX;
+
+    if (selection.kind === 'custom') {
+      const id = selection.id;
+      const el = document.querySelector<HTMLElement>(`[data-custom-text-id="${id}"]`);
+      updateCustomText(id, { x: 0 });
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        flashGuides([
+          {
+            axis: 'x',
+            pos: pageCenterX,
+            spanStart: rect.top + window.scrollY - 36,
+            spanEnd: rect.bottom + window.scrollY + 36,
+            kind: 'page-center',
+            label: 'Төв',
+          },
+        ]);
+      }
+      return;
+    }
+
+    const key = selection.key;
+    const el = document.querySelector<HTMLElement>(`[data-editable-field="${key}"]`);
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const currentCenterX = rect.left + rect.width / 2 + window.scrollX;
+    const deltaX = Math.round(pageCenterX - currentCenterX);
+    const cur = draftOffsets[key] ?? { x: 0, y: 0 };
+    setFieldOffset(key, { x: cur.x + deltaX, y: cur.y });
+    flashGuides([
+      {
+        axis: 'x',
+        pos: pageCenterX,
+        spanStart: rect.top + window.scrollY - 36,
+        spanEnd: rect.bottom + window.scrollY + 36,
+        kind: 'page-center',
+        label: 'Төв',
+      },
+    ]);
+  }, [draftOffsets, flashGuides, selection, setFieldOffset, updateCustomText]);
 
   const nudgeSelected = useCallback(
     (dx: number, dy: number) => {
@@ -431,10 +690,14 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
   const selectedFieldStyle = selectedFieldKey ? draftStyles[selectedFieldKey] ?? {} : {};
   const movedCount = Object.keys(draftOffsets).length;
   const customTextsOnView = draftCustomTexts.filter((b) => b.view === currentView);
+  const lastDeletedPreview = lastDeleted
+    ? (lastDeleted.kind === 'field' ? lastDeleted.text : lastDeleted.block.text).trim()
+    : '';
 
   const ctxValue = useMemo<VisualEditorContextValue>(
     () => ({
       isEditMode,
+      snapEnabled,
       selection,
       content: activeContent,
       offsets: activeOffsets,
@@ -444,9 +707,11 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
       selectCustomText,
       setFieldOffset,
       updateCustomText,
+      setActiveGuides,
     }),
     [
       isEditMode,
+      snapEnabled,
       selection,
       activeContent,
       activeOffsets,
@@ -469,6 +734,8 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
   return (
     <VisualEditorContext.Provider value={ctxValue}>
       {children}
+
+      {isEditMode && <AlignmentGuidesOverlay guides={activeGuides} />}
 
       {isEditMode && (
         <aside
@@ -520,6 +787,21 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
                   <span>Шинэ текст нэмэх</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => setSnapEnabled((v) => !v)}
+                  aria-pressed={snapEnabled}
+                  title="Текст чирэх үед автоматаар тэгшитгэх чиглүүлэгч шугам (Alt дарж түр унтрааж болно)"
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                    snapEnabled
+                      ? 'border-sky-400/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                      : 'border-[rgba(132,124,250,0.28)] bg-transparent text-[#9B9BC2] hover:text-white'
+                  }`}
+                >
+                  <Magnet className="h-3 w-3" aria-hidden="true" />
+                  <span>Чиглүүлэгч</span>
+                </button>
+
                 {movedCount > 0 && (
                   <button
                     type="button"
@@ -529,6 +811,20 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
                   >
                     <RotateCcw className="h-3 w-3" aria-hidden="true" />
                     <span>Байршил ({movedCount})</span>
+                  </button>
+                )}
+
+                {lastDeleted && (
+                  <button
+                    type="button"
+                    onClick={handleRestoreLastDeleted}
+                    title={`Сүүлд устгасан текстийг сэргээх: ${lastDeletedPreview}`}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/45 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="max-w-[180px] truncate">
+                      Сэргээх: &ldquo;{lastDeletedPreview}&rdquo;
+                    </span>
                   </button>
                 )}
               </div>
@@ -621,36 +917,32 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
                         <div className="flex flex-wrap items-center gap-2">
                           {selectedFieldKey && (
                             <>
-                              {(draftContent[selectedFieldKey] ?? '').trim().length > 0 && (
+                              {hasVisibleText(draftContent[selectedFieldKey]) ? (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setDraftContent((prev) => ({
-                                      ...prev,
-                                      [selectedFieldKey]: '',
-                                    }))
-                                  }
-                                  className="inline-flex items-center gap-1 rounded border border-rose-400/35 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+                                  onClick={() => handleDeleteField(selectedFieldKey)}
+                                  className="inline-flex items-center gap-1 rounded border border-rose-400/40 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 cursor-pointer"
                                 >
                                   <Trash2 className="h-3 w-3" aria-hidden="true" />
-                                  <span>Текст устгах</span>
+                                  <span>Бүрэн устгах</span>
                                 </button>
-                              )}
-                              {draftContent[selectedFieldKey] !==
-                                DEFAULT_SITE_CONTENT[selectedFieldKey] && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setDraftContent((prev) => ({
-                                      ...prev,
-                                      [selectedFieldKey]: DEFAULT_SITE_CONTENT[selectedFieldKey],
-                                    }))
-                                  }
-                                  className="inline-flex items-center gap-1 text-[11px] text-[#A4A4C8] hover:text-white cursor-pointer"
-                                >
-                                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                                  <span>Анхны текст</span>
-                                </button>
+                              ) : (
+                                <>
+                                  <span className="inline-flex items-center rounded border border-rose-400/30 bg-rose-500/10 px-2 py-0.5 text-[10px] font-medium text-rose-200">
+                                    Текст ба хайрцаг устгагдсан
+                                  </span>
+                                  {lastDeleted?.kind === 'field' &&
+                                    lastDeleted.key === selectedFieldKey && (
+                                      <button
+                                        type="button"
+                                        onClick={handleRestoreLastDeleted}
+                                        className="inline-flex items-center gap-1 rounded border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                                      >
+                                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                                        <span>Сэргээх</span>
+                                      </button>
+                                    )}
+                                </>
                               )}
                             </>
                           )}
@@ -659,12 +951,22 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDeleteCustomText(selectedCustomBlock.id)}
-                              className="inline-flex items-center gap-1 rounded border border-rose-400/35 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded border border-rose-400/40 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 cursor-pointer"
                             >
                               <Trash2 className="h-3 w-3" aria-hidden="true" />
                               <span>Бүрэн устгах</span>
                             </button>
                           )}
+
+                          <button
+                            type="button"
+                            onClick={() => setSelection(null)}
+                            title="Сонголт хаах"
+                            aria-label="Сонголт хаах"
+                            className="rounded border border-[rgba(132,124,250,0.25)] p-0.5 text-[#A4A4C8] hover:border-[#A9A0FF] hover:text-white cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
                         </div>
                       </div>
 
@@ -676,7 +978,7 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
                           placeholder="Шинэ текстээ энд бичнэ үү..."
                           value={selectedCustomBlock.text}
                           onChange={(e) =>
-                            updateCustomText(selectedCustomBlock.id, { text: e.target.value })
+                            handleCustomTextInputChange(selectedCustomBlock.id, e.target.value)
                           }
                           className="w-full rounded-lg border border-[rgba(132,124,250,0.34)] bg-[#050512] px-3 py-2 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#A9A0FF] focus:outline-none"
                         />
@@ -690,10 +992,7 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
                           placeholder="Хоосон бол дэлгүүр дээр харагдахгүй (устгагдсан)..."
                           value={draftContent[selectedFieldKey] ?? ''}
                           onChange={(e) =>
-                            setDraftContent((prev) => ({
-                              ...prev,
-                              [selectedFieldKey]: e.target.value,
-                            }))
+                            handleFieldTextChange(selectedFieldKey, e.target.value)
                           }
                           className="w-full rounded-lg border border-[rgba(132,124,250,0.34)] bg-[#050512] px-3 py-2 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#A9A0FF] focus:outline-none"
                         />
@@ -705,10 +1004,7 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
                           placeholder="Хоосон орхивол дэлгүүр дээр харагдахгүй..."
                           value={draftContent[selectedFieldKey] ?? ''}
                           onChange={(e) =>
-                            setDraftContent((prev) => ({
-                              ...prev,
-                              [selectedFieldKey]: e.target.value,
-                            }))
+                            handleFieldTextChange(selectedFieldKey, e.target.value)
                           }
                           className="w-full rounded-lg border border-[rgba(132,124,250,0.34)] bg-[#050512] px-3 py-2 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#A9A0FF] focus:outline-none"
                         />
@@ -876,13 +1172,22 @@ export const VisualEditorProvider: React.FC<VisualEditorProviderProps> = ({
                           >
                             <ArrowRight className="h-3 w-3" aria-hidden="true" />
                           </button>
+                          <button
+                            type="button"
+                            onClick={alignSelectedCenterHorizontal}
+                            aria-label="Хуудасны хэвтээ төвд тэгшитгэх"
+                            title="Хуудасны төвд тэгшитгэх"
+                            className="ml-1 rounded border border-sky-400/40 bg-sky-500/10 p-1.5 text-sky-200 hover:bg-sky-500/20 hover:text-white cursor-pointer"
+                          >
+                            <AlignCenterHorizontal className="h-3 w-3" aria-hidden="true" />
+                          </button>
                           {selectedFieldKey &&
                             (selectedFieldOffset.x !== 0 || selectedFieldOffset.y !== 0) && (
                               <button
                                 type="button"
                                 onClick={() => setFieldOffset(selectedFieldKey, { x: 0, y: 0 })}
                                 title="Энэ текстийн байршлыг тэглэх"
-                                className="ml-1 rounded border border-[rgba(132,124,250,0.3)] p-1.5 text-[#EFE0F7] hover:border-[#A9A0FF] cursor-pointer"
+                                className="rounded border border-[rgba(132,124,250,0.3)] p-1.5 text-[#EFE0F7] hover:border-[#A9A0FF] cursor-pointer"
                               >
                                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
                               </button>
@@ -956,8 +1261,17 @@ export const EditableText: React.FC<EditableTextProps> = ({
   className = '',
   children,
 }) => {
-  const { isEditMode, selection, content, offsets, styles, selectField, setFieldOffset } =
-    useVisualEditor();
+  const {
+    isEditMode,
+    snapEnabled,
+    selection,
+    content,
+    offsets,
+    styles,
+    selectField,
+    setFieldOffset,
+    setActiveGuides,
+  } = useVisualEditor();
 
   const rawText = content[field] ?? '';
   const isEmpty = !children && rawText.trim().length === 0;
@@ -967,8 +1281,8 @@ export const EditableText: React.FC<EditableTextProps> = ({
   const isSelected = isEditMode && selection?.kind === 'field' && selection.key === field;
   const dragMovedRef = useRef(false);
 
-  // Completely hidden on the public storefront when removed by admin
-  if (!isEditMode && isEmpty) {
+  // Completely hidden on both live editor preview and public storefront when removed
+  if (isEmpty) {
     return null;
   }
 
@@ -978,21 +1292,49 @@ export const EditableText: React.FC<EditableTextProps> = ({
     e.stopPropagation();
     selectField(field);
 
+    const draggedEl = e.currentTarget;
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = offset?.x ?? 0;
     const origY = offset?.y ?? 0;
     dragMovedRef.current = false;
 
+    const scrollX = window.scrollX;
+    const scrollY = window.scrollY;
+    const startBox = createDocBox(field, draggedEl.getBoundingClientRect(), scrollX, scrollY);
+    const homeCenter = {
+      x: startBox.centerX - origX,
+      y: startBox.centerY - origY,
+    };
+    const targets = collectPageTextBoxes(draggedEl);
+    const pageCenterX = document.documentElement.clientWidth / 2 + scrollX;
+
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
       if (!dragMovedRef.current && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
       dragMovedRef.current = true;
-      setFieldOffset(field, { x: origX + dx, y: origY + dy });
+
+      if (snapEnabled && !ev.altKey) {
+        const snap = computeDragSnap({
+          startBox,
+          dx,
+          dy,
+          targets,
+          pageCenterX,
+          homeCenter,
+          origCoords: { x: origX, y: origY },
+        });
+        setFieldOffset(field, { x: origX + snap.snappedDx, y: origY + snap.snappedDy });
+        setActiveGuides(snap.guides);
+      } else {
+        setFieldOffset(field, { x: origX + dx, y: origY + dy });
+        setActiveGuides([]);
+      }
     };
 
     const onEnd = () => {
+      setActiveGuides([]);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onEnd);
       window.removeEventListener('pointercancel', onEnd);
@@ -1021,21 +1363,15 @@ export const EditableText: React.FC<EditableTextProps> = ({
       : 'cursor-grab active:cursor-grabbing select-none touch-none rounded-sm hover:outline hover:outline-1 hover:outline-dashed hover:outline-[#A9A0FF] hover:bg-[#5848F2]/10'
     : '';
 
-  const emptyEditBadgeClass =
-    isEditMode && isEmpty
-      ? 'border border-dashed border-[#A9A0FF]/45 px-2 py-0.5 text-[11px] font-normal not-italic tracking-normal text-[#A4A4C8]'
-      : '';
-
   const mergedClassName = [
     needsInlineBlock ? 'inline-block' : '',
-    isEmpty && isEditMode ? '' : className,
-    emptyEditBadgeClass,
+    className,
     editClasses,
   ]
     .filter(Boolean)
     .join(' ');
 
-  const fontCss = isEmpty ? undefined : buildFontFamilyCSS(styleOverride?.font, styleOverride?.fontSize);
+  const fontCss = buildFontFamilyCSS(styleOverride?.font, styleOverride?.fontSize);
   const combinedStyle: React.CSSProperties | undefined =
     hasOffset || fontCss
       ? {
@@ -1056,7 +1392,7 @@ export const EditableText: React.FC<EditableTextProps> = ({
       onClick={isEditMode ? handleClick : undefined}
       title={isEditMode ? `${fieldLabel} — Дарж засах эсвэл чирж зөөх` : undefined}
     >
-      {children ?? (isEmpty && isEditMode ? `[Хоосон: ${fieldLabel}]` : rawText)}
+      {children ?? rawText}
     </Tag>
   );
 };
@@ -1066,8 +1402,15 @@ interface CustomTextsLayerProps {
 }
 
 export const CustomTextsLayer: React.FC<CustomTextsLayerProps> = ({ view }) => {
-  const { isEditMode, selection, customTexts, selectCustomText, updateCustomText } =
-    useVisualEditor();
+  const {
+    isEditMode,
+    snapEnabled,
+    selection,
+    customTexts,
+    selectCustomText,
+    updateCustomText,
+    setActiveGuides,
+  } = useVisualEditor();
 
   const blocks = useMemo(
     () => customTexts.filter((block) => block.view === view),
@@ -1080,7 +1423,7 @@ export const CustomTextsLayer: React.FC<CustomTextsLayerProps> = ({ view }) => {
     <div className="pointer-events-none absolute inset-0 z-30 overflow-hidden">
       {blocks.map((block) => {
         const isEmpty = block.text.trim().length === 0;
-        if (!isEditMode && isEmpty) return null;
+        if (isEmpty) return null;
 
         const isSelected = isEditMode && selection?.kind === 'custom' && selection.id === block.id;
         const fontCss = buildFontFamilyCSS(block.font ?? 'sans', block.fontSize ?? 18);
@@ -1091,19 +1434,47 @@ export const CustomTextsLayer: React.FC<CustomTextsLayerProps> = ({ view }) => {
           e.stopPropagation();
           selectCustomText(block.id);
 
+          const draggedEl = e.currentTarget;
           const startX = e.clientX;
           const startY = e.clientY;
           const origX = block.x;
           const origY = block.y;
 
+          const scrollX = window.scrollX;
+          const scrollY = window.scrollY;
+          const startBox = createDocBox(
+            block.id,
+            draggedEl.getBoundingClientRect(),
+            scrollX,
+            scrollY
+          );
+          const targets = collectPageTextBoxes(draggedEl);
+          const pageCenterX = document.documentElement.clientWidth / 2 + scrollX;
+
           const onMove = (ev: PointerEvent) => {
             const dx = ev.clientX - startX;
             const dy = ev.clientY - startY;
             if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
-            updateCustomText(block.id, { x: origX + dx, y: origY + dy });
+
+            if (snapEnabled && !ev.altKey) {
+              const snap = computeDragSnap({
+                startBox,
+                dx,
+                dy,
+                targets,
+                pageCenterX,
+                origCoords: { x: origX, y: origY },
+              });
+              updateCustomText(block.id, { x: origX + snap.snappedDx, y: origY + snap.snappedDy });
+              setActiveGuides(snap.guides);
+            } else {
+              updateCustomText(block.id, { x: origX + dx, y: origY + dy });
+              setActiveGuides([]);
+            }
           };
 
           const onEnd = () => {
+            setActiveGuides([]);
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onEnd);
             window.removeEventListener('pointercancel', onEnd);
@@ -1144,8 +1515,164 @@ export const CustomTextsLayer: React.FC<CustomTextsLayerProps> = ({ view }) => {
             }`}
             title={isEditMode ? 'Шинэ текст — Дарж засах эсвэл чирж зөөх' : undefined}
           >
-            {isEmpty && isEditMode ? '[Хоосон шинэ текст]' : block.text}
+            {block.text}
           </div>
+        );
+      })}
+    </div>
+  );
+};
+
+interface AlignmentGuidesOverlayProps {
+  guides: AlignerGuide[];
+}
+
+const AlignmentGuidesOverlay: React.FC<AlignmentGuidesOverlayProps> = ({ guides }) => {
+  if (guides.length === 0 || typeof window === 'undefined') return null;
+
+  const scrollX = window.scrollX;
+  const scrollY = window.scrollY;
+
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-0 z-40 overflow-hidden"
+    >
+      {guides.map((guide, idx) => {
+        const isPageCenter = guide.kind === 'page-center';
+        const isOrigin = guide.kind === 'origin';
+        const lineColor = isPageCenter
+          ? '#E879F9'
+          : isOrigin
+          ? '#34D399'
+          : '#38BDF8';
+
+        if (guide.axis === 'x') {
+          const vx = Math.round(guide.pos - scrollX);
+          const top = Math.max(0, Math.round(guide.spanStart - scrollY));
+          const bottom = Math.min(window.innerHeight, Math.round(guide.spanEnd - scrollY));
+          const spanHeight = Math.max(12, bottom - top);
+
+          return (
+            <React.Fragment key={`x-${idx}-${Math.round(guide.pos)}`}>
+              {/* Subtle full-viewport dashed guide */}
+              <div
+                style={{
+                  position: 'fixed',
+                  left: `${vx}px`,
+                  top: 0,
+                  bottom: 0,
+                  width: '1px',
+                  borderLeft: `1px dashed ${lineColor}`,
+                  opacity: 0.45,
+                }}
+              />
+              {/* Highlighted solid connector span */}
+              <div
+                style={{
+                  position: 'fixed',
+                  left: `${vx}px`,
+                  top: `${top}px`,
+                  height: `${spanHeight}px`,
+                  width: '1.5px',
+                  backgroundColor: lineColor,
+                  boxShadow: `0 0 8px ${lineColor}`,
+                }}
+              >
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '-3px',
+                    top: 0,
+                    width: '7px',
+                    height: '1.5px',
+                    backgroundColor: lineColor,
+                  }}
+                />
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '-3px',
+                    bottom: 0,
+                    width: '7px',
+                    height: '1.5px',
+                    backgroundColor: lineColor,
+                  }}
+                />
+                {guide.label && (
+                  <span
+                    style={{ backgroundColor: lineColor }}
+                    className={`absolute left-1.5 whitespace-nowrap rounded px-1.5 py-0.5 font-mono-data text-[10px] font-bold text-[#04030D] shadow ${
+                      top < 24 ? 'top-1.5' : '-top-5'
+                    }`}
+                  >
+                    {guide.label}
+                  </span>
+                )}
+              </div>
+            </React.Fragment>
+          );
+        }
+
+        const vy = Math.round(guide.pos - scrollY);
+        const left = Math.max(0, Math.round(guide.spanStart - scrollX));
+        const right = Math.min(window.innerWidth, Math.round(guide.spanEnd - scrollX));
+        const spanWidth = Math.max(12, right - left);
+
+        return (
+          <React.Fragment key={`y-${idx}-${Math.round(guide.pos)}`}>
+            <div
+              style={{
+                position: 'fixed',
+                top: `${vy}px`,
+                left: 0,
+                right: 0,
+                height: '1px',
+                borderTop: `1px dashed ${lineColor}`,
+                opacity: 0.45,
+              }}
+            />
+            <div
+              style={{
+                position: 'fixed',
+                top: `${vy}px`,
+                left: `${left}px`,
+                width: `${spanWidth}px`,
+                height: '1.5px',
+                backgroundColor: lineColor,
+                boxShadow: `0 0 8px ${lineColor}`,
+              }}
+            >
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '-3px',
+                  left: 0,
+                  height: '7px',
+                  width: '1.5px',
+                  backgroundColor: lineColor,
+                }}
+              />
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '-3px',
+                  right: 0,
+                  height: '7px',
+                  width: '1.5px',
+                  backgroundColor: lineColor,
+                }}
+              />
+              {guide.label && (
+                <span
+                  style={{ backgroundColor: lineColor }}
+                  className="absolute -top-5 left-0 whitespace-nowrap rounded px-1.5 py-0.5 font-mono-data text-[10px] font-bold text-[#04030D] shadow"
+                >
+                  {guide.label}
+                </span>
+              )}
+            </div>
+          </React.Fragment>
         );
       })}
     </div>

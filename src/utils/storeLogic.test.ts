@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildDefaultCustomSizeChartForProduct,
+  buildFormattedShippingAddress,
   calculateOrderSummary,
   calculateOrderTotals,
   calculateShipping,
@@ -14,6 +15,8 @@ import {
   computeStatusFunnelStats,
   computeTopProducts,
   computeTotalStockFromSizes,
+  createDeletedCustomTextSnapshot,
+  createDeletedFieldSnapshot,
   filterOrders,
   filterOrdersByDateRange,
   filterProducts,
@@ -28,6 +31,7 @@ import {
   getSizeStock,
   getTotalProductStock,
   hasLowStockWarning,
+  hasVisibleText,
   isOwnerEmail,
   isProductOutOfStock,
   matchesOrderLookup,
@@ -47,7 +51,15 @@ import {
   syncSizeStockDraft,
   validateCheckoutForm,
   validatePromoCode,
+  validateStructuredDeliveryAddress,
 } from './storeLogic';
+import {
+  MONGOLIA_LOCATIONS,
+  getSubDistrictsForProvince,
+  getUnitsForSubDistrict,
+} from '../data/mongoliaLocations';
+import { MONGOLIAN_BANKS, OTHER_BANK_OPTION } from '../data/mongoliaBanks';
+import { computeDragSnap, createDocBox } from './textAlignment';
 import type { CartItem, Order, Product, PromoCode } from '../types/store';
 
 const sampleCart: CartItem[] = [
@@ -1206,4 +1218,235 @@ test('computeCustomerOrderHistory matches normalized phones and emails and calcu
   assert.equal(singleHistory.totalOrders, 1);
   assert.equal(singleHistory.isRepeatCustomer, false);
   assert.deepEqual(singleHistory.previousOrders, []);
+});
+
+test('MONGOLIA_LOCATIONS covers Ulaanbaatar (9 districts) and all 21 aimags with soum and khoroo/bag options', () => {
+  assert.equal(MONGOLIA_LOCATIONS.length, 22);
+  assert.equal(MONGOLIA_LOCATIONS[0].id, 'Улаанбаатар');
+
+  const ubDistricts = getSubDistrictsForProvince('Улаанбаатар');
+  assert.equal(ubDistricts.length, 9);
+  assert.equal(getUnitsForSubDistrict('Улаанбаатар', 'Баянзүрх дүүрэг').length, 43);
+  assert.equal(getUnitsForSubDistrict('Улаанбаатар', 'Сүхбаатар дүүрэг').length, 20);
+
+  const aimags = MONGOLIA_LOCATIONS.slice(1);
+  assert.equal(aimags.length, 21);
+  for (const aimag of aimags) {
+    const subs = getSubDistrictsForProvince(aimag.id);
+    assert.ok(subs.length >= 2, `${aimag.name} should have at least 2 soums`);
+    for (const sub of subs) {
+      const units = getUnitsForSubDistrict(aimag.id, sub.name);
+      assert.ok(units.length >= 3, `${aimag.name} -> ${sub.name} should have bag options`);
+    }
+  }
+
+  assert.deepEqual(getSubDistrictsForProvince('Unknown'), []);
+  assert.deepEqual(getUnitsForSubDistrict('Улаанбаатар', 'Unknown'), []);
+});
+
+test('structured delivery address validation and formatting satisfy blueprint bounds', () => {
+  const missing = validateStructuredDeliveryAddress({
+    provinceCity: 'Улаанбаатар',
+    districtSoum: '',
+    khorooBag: '',
+    building: '',
+    apartment: '',
+    extraNote: '',
+  });
+  assert.equal(missing.valid, false);
+  assert.equal(missing.errors.provinceCity, undefined);
+  assert.ok(missing.errors.districtSoum);
+  assert.ok(missing.errors.khorooBag);
+  assert.ok(missing.errors.building);
+  assert.ok(missing.errors.apartment);
+
+  const complete = {
+    provinceCity: 'Улаанбаатар',
+    districtSoum: 'Сүхбаатар дүүрэг',
+    khorooBag: '1-р хороо',
+    building: '15-р байр',
+    apartment: '24',
+    extraNote: '2-р орц, код #1234',
+  };
+  assert.equal(validateStructuredDeliveryAddress(complete).valid, true);
+
+  const formattedWithNote = buildFormattedShippingAddress(complete);
+  assert.equal(
+    formattedWithNote,
+    'Сүхбаатар дүүрэг, 1-р хороо, Байр: 15-р байр, Тоот: 24 (2-р орц, код #1234)'
+  );
+  assert.ok(formattedWithNote.length <= 300);
+
+  const formattedWithoutNote = buildFormattedShippingAddress({
+    ...complete,
+    extraNote: '   ',
+  });
+  assert.equal(
+    formattedWithoutNote,
+    'Сүхбаатар дүүрэг, 1-р хороо, Байр: 15-р байр, Тоот: 24'
+  );
+});
+
+test('validateCheckoutForm strictly requires an 8-digit phone number and MONGOLIAN_BANKS includes all Mongolian banks', () => {
+  const baseValid = {
+    customerName: 'Бат-Эрдэнэ',
+    customerEmail: 'bat@example.com',
+    customerPhone: '99112233',
+    shippingAddress: 'Сүхбаатар дүүрэг 1-р хороо',
+    city: 'Улаанбаатар',
+    postalCode: '00000',
+    bankTransferRef: 'Бат-Эрдэнэ 99112233',
+    senderBankName: MONGOLIAN_BANKS[0],
+    senderAccountName: 'Бат-Эрдэнэ',
+    transferNote: '',
+  };
+
+  assert.equal(validateCheckoutForm(baseValid).valid, true);
+  assert.ok(validateCheckoutForm({ ...baseValid, customerPhone: '9911223' }).errors.customerPhone);
+  assert.ok(validateCheckoutForm({ ...baseValid, customerPhone: '991122334' }).errors.customerPhone);
+  assert.ok(validateCheckoutForm({ ...baseValid, customerPhone: '+97699112233' }).errors.customerPhone);
+  assert.ok(validateCheckoutForm({ ...baseValid, customerPhone: '9911223a' }).errors.customerPhone);
+  assert.equal(validateCheckoutForm({ ...baseValid, customerPhone: '88001122' }).valid, true);
+
+  assert.equal(MONGOLIAN_BANKS.length, 12);
+  assert.ok(MONGOLIAN_BANKS.includes('Хаан банк'));
+  assert.ok(MONGOLIAN_BANKS.includes('Голомт банк'));
+  assert.ok(MONGOLIAN_BANKS.includes('ХасБанк'));
+  assert.ok(MONGOLIAN_BANKS.includes('М банк (M Bank)'));
+  assert.ok(OTHER_BANK_OPTION.length >= 2);
+});
+
+test('computeDragSnap snaps to page center, origin axes, and sibling text edges/centers with guides', () => {
+  const startBox = createDocBox('dragged', {
+    left: 200,
+    right: 300,
+    top: 100,
+    bottom: 140,
+    width: 100,
+    height: 40,
+  });
+  const sibling = createDocBox('sibling', {
+    left: 420,
+    right: 520,
+    top: 260,
+    bottom: 300,
+    width: 100,
+    height: 40,
+  });
+
+  // Page center X is 500 -> dragged centerX starts at 250 -> moving dx=+247 leaves centerX at 497 (within 6px of 500)
+  const centerSnap = computeDragSnap({
+    startBox,
+    dx: 247,
+    dy: 12,
+    targets: [sibling],
+    pageCenterX: 500,
+    origCoords: { x: 0, y: 0 },
+  });
+  assert.equal(centerSnap.snappedDx, 250);
+  assert.equal(centerSnap.snappedDy, 12);
+  assert.ok(centerSnap.guides.some((g) => g.axis === 'x' && g.kind === 'page-center' && g.pos === 500));
+
+  // Aligning left edge with sibling left (420) and top edge with sibling top (260)
+  const edgeSnap = computeDragSnap({
+    startBox,
+    dx: 217, // rawLeft = 417 (3px from 420)
+    dy: 164, // rawTop = 264 (4px from 260)
+    targets: [sibling],
+    pageCenterX: 700,
+    origCoords: { x: 0, y: 0 },
+  });
+  assert.equal(edgeSnap.snappedDx, 220);
+  assert.equal(edgeSnap.snappedDy, 160);
+  assert.ok(edgeSnap.guides.some((g) => g.axis === 'x' && g.kind === 'element' && g.pos === 420));
+  assert.ok(edgeSnap.guides.some((g) => g.axis === 'y' && g.kind === 'element' && g.pos === 260));
+
+  // Snapping back to home origin (X=0, Y=0) when dragging EditableText near baseline
+  const offsetBox = createDocBox('field', {
+    left: 120,
+    right: 220,
+    top: 115,
+    bottom: 155,
+    width: 100,
+    height: 40,
+  });
+  const originSnap = computeDragSnap({
+    startBox: offsetBox,
+    dx: -18, // origCoords = (20, 15), so -18 moves to x=+2 (within 6px of 0)
+    dy: -12, // -12 moves to y=+3 (within 6px of 0)
+    targets: [],
+    pageCenterX: 800,
+    homeCenter: { x: 150, y: 120 },
+    origCoords: { x: 20, y: 15 },
+  });
+  assert.equal(originSnap.snappedDx, -20);
+  assert.equal(originSnap.snappedDy, -15);
+  assert.ok(originSnap.guides.some((g) => g.axis === 'x' && g.kind === 'origin'));
+  assert.ok(originSnap.guides.some((g) => g.axis === 'y' && g.kind === 'origin'));
+});
+
+test('hasVisibleText and deleted text snapshot helpers remember only valid just-deleted text', () => {
+  assert.equal(hasVisibleText('ЦУГЛУУЛГА ҮЗЭХ'), true);
+  assert.equal(hasVisibleText('   '), false);
+  assert.equal(hasVisibleText(''), false);
+  assert.equal(hasVisibleText(undefined), false);
+  assert.equal(hasVisibleText(null), false);
+
+  assert.equal(
+    createDeletedFieldSnapshot({
+      key: 'heroPrimaryCta',
+      label: 'Эхлэл: Үндсэн товч',
+      text: '   ',
+    }),
+    null
+  );
+
+  const firstDeleted = createDeletedFieldSnapshot({
+    key: 'heroPrimaryCta',
+    label: 'Эхлэл: Үндсэн товч',
+    text: 'МИНИЙ ШИНЭ ТОВЧ',
+    offset: { x: 12, y: -8 },
+    style: { font: 'display', fontSize: 20 },
+  });
+  assert.deepEqual(firstDeleted, {
+    kind: 'field',
+    key: 'heroPrimaryCta',
+    label: 'Эхлэл: Үндсэн товч',
+    text: 'МИНИЙ ШИНЭ ТОВЧ',
+    offset: { x: 12, y: -8 },
+    style: { font: 'display', fontSize: 20 },
+  });
+
+  assert.equal(
+    createDeletedCustomTextSnapshot({
+      id: 'c1',
+      view: 'store',
+      text: '  ',
+      x: 0,
+      y: 120,
+    }),
+    null
+  );
+
+  const customDeleted = createDeletedCustomTextSnapshot({
+    id: 'c2',
+    view: 'collection',
+    text: 'Шинэ уриа',
+    x: 24,
+    y: 300,
+    font: 'script',
+    fontSize: 28,
+  });
+  assert.deepEqual(customDeleted, {
+    kind: 'custom',
+    block: {
+      id: 'c2',
+      view: 'collection',
+      text: 'Шинэ уриа',
+      x: 24,
+      y: 300,
+      font: 'script',
+      fontSize: 28,
+    },
+  });
 });

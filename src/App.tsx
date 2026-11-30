@@ -56,12 +56,10 @@ import type {
   TextStyleOverride,
 } from './types/store';
 import {
-  buildDefaultTransferRef,
-  calculateOrderSummary,
   filterProducts,
-  generateOrderNumber,
   getFirstAvailableSize,
   getSizeStock,
+  hasVisibleText,
   mergeSiteContent,
   recommendSize,
   resolveStoreCategories,
@@ -372,69 +370,18 @@ export default function App() {
     }
   };
 
-  const handleSubmitOrder = async (
-    form: CheckoutFormInput,
-    asPreviewLocal: boolean
-  ): Promise<Order> => {
-    if (!asPreviewLocal && user && user.emailVerified) {
-      const created = await createBankTransferOrder({
-        user,
-        cart,
-        form,
-        config: storeConfig,
-      });
-      setCart([]);
-      return created;
+  const handleSubmitOrder = async (form: CheckoutFormInput): Promise<Order> => {
+    const created = await createBankTransferOrder({
+      user,
+      cart,
+      form,
+      config: storeConfig,
+    });
+    if (!user || !user.emailVerified) {
+      setLocalSessionOrders((prev) => [created, ...prev]);
     }
-
-    // Local preview session order when unauthenticated
-    const now = Date.now();
-    const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
-    const totals = calculateOrderSummary(cart, storeConfig, form.promoCode);
-    const localOrder: Order = {
-      id: `local_${now}_${suffix.toLowerCase()}`,
-      orderNumber: generateOrderNumber(now, suffix),
-      userId: user?.uid ?? 'local-guest',
-      customerName: form.customerName.trim(),
-      customerEmail: form.customerEmail.trim(),
-      customerPhone: form.customerPhone.trim(),
-      shippingAddress: form.shippingAddress.trim(),
-      city: form.city.trim(),
-      postalCode: form.postalCode.trim() || '00000',
-      items: cart.map((c) => ({
-        productId: c.productId,
-        sku: c.sku,
-        name: c.name,
-        category: c.category,
-        size: c.size,
-        unitPrice: c.unitPrice,
-        quantity: c.quantity,
-      })),
-      itemsCount: totals.itemsCount,
-      subtotal: totals.subtotal,
-      ...(totals.appliedPromoCode && totals.discountAmount > 0
-        ? {
-            promoCode: totals.appliedPromoCode,
-            discountAmount: totals.discountAmount,
-          }
-        : {}),
-      shippingFee: totals.shippingFee,
-      total: totals.total,
-      paymentMethod: 'bank_transfer',
-      bankTransferRef:
-        form.bankTransferRef.trim() || buildDefaultTransferRef(form.customerName, form.customerPhone),
-      senderBankName: form.senderBankName.trim(),
-      senderAccountName: form.senderAccountName.trim(),
-      transferNote: form.transferNote.trim() || undefined,
-      status: 'pending_verification',
-      stockDeducted: false,
-      createdAtMs: now,
-      updatedAtMs: now,
-      isDemo: true,
-    };
-    setLocalSessionOrders((prev) => [localOrder, ...prev]);
     setCart([]);
-    return localOrder;
+    return created;
   };
 
   const handleAdminUpdateOrderStatus = async (
@@ -620,7 +567,7 @@ interface StorefrontShellProps {
   onOpenSizingPage: () => void;
   onBackHome: (sectionId?: string) => void;
   onSignInGoogle: () => Promise<User | null>;
-  onSubmitOrder: (form: CheckoutFormInput, asPreviewLocal: boolean) => Promise<Order>;
+  onSubmitOrder: (form: CheckoutFormInput) => Promise<Order>;
 }
 
 function StorefrontShell({
@@ -661,7 +608,7 @@ function StorefrontShell({
   onSignInGoogle,
   onSubmitOrder,
 }: StorefrontShellProps) {
-  const { content: siteContent } = useVisualEditor();
+  const { content: siteContent, isEditMode, selectField } = useVisualEditor();
 
   return (
     <div id="top" className="relative min-h-screen bg-[#02020A] text-[#F2F0FA]">
@@ -743,53 +690,85 @@ function StorefrontShell({
               />
             </div>
             <div className="flex flex-wrap items-center gap-6 text-xs text-[#A4A4C8]">
-              <button
-                type="button"
-                onClick={onOpenCollectionPage}
-                className="hover:text-[#FFFFFF] cursor-pointer"
-              >
-                <EditableText field="navCollection" />
-              </button>
-              <button
-                type="button"
-                onClick={onOpenSizingPage}
-                className="hover:text-[#FFFFFF] cursor-pointer"
-              >
-                <EditableText field="navSizing" />
-              </button>
-              <button
-                type="button"
-                onClick={onOpenTracker}
-                className="hover:text-[#FFFFFF] cursor-pointer"
-              >
-                <EditableText field="navTracker" />
-              </button>
-              {siteContent.instagramUrl && (
-                <a
-                  href={siteContent.instagramUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[rgba(132,124,250,0.28)] bg-[#0E0E26]/70 px-3 py-1.5 font-medium text-[#EFE0F7] hover:border-[#A9A0FF] hover:text-white transition-colors"
+              {hasVisibleText(siteContent.navCollection) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    if (isEditMode) {
+                      e.preventDefault();
+                      selectField('navCollection');
+                      return;
+                    }
+                    onOpenCollectionPage();
+                  }}
+                  className="hover:text-[#FFFFFF] cursor-pointer"
                 >
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="h-3.5 w-3.5 text-[#A9A0FF]"
-                    aria-hidden="true"
-                  >
-                    <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
-                    <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
-                    <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
-                  </svg>
-                  <EditableText field="instagramHandle">
-                    {siteContent.instagramHandle || 'Instagram'}
-                  </EditableText>
-                </a>
+                  <EditableText field="navCollection" />
+                </button>
               )}
+              {hasVisibleText(siteContent.navSizing) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    if (isEditMode) {
+                      e.preventDefault();
+                      selectField('navSizing');
+                      return;
+                    }
+                    onOpenSizingPage();
+                  }}
+                  className="hover:text-[#FFFFFF] cursor-pointer"
+                >
+                  <EditableText field="navSizing" />
+                </button>
+              )}
+              {hasVisibleText(siteContent.navTracker) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    if (isEditMode) {
+                      e.preventDefault();
+                      selectField('navTracker');
+                      return;
+                    }
+                    onOpenTracker();
+                  }}
+                  className="hover:text-[#FFFFFF] cursor-pointer"
+                >
+                  <EditableText field="navTracker" />
+                </button>
+              )}
+              {hasVisibleText(siteContent.instagramUrl) &&
+                hasVisibleText(siteContent.instagramHandle) && (
+                  <a
+                    href={siteContent.instagramUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      if (isEditMode) {
+                        e.preventDefault();
+                        selectField('instagramHandle');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[rgba(132,124,250,0.28)] bg-[#0E0E26]/70 px-3 py-1.5 font-medium text-[#EFE0F7] hover:border-[#A9A0FF] hover:text-white transition-colors"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="h-3.5 w-3.5 text-[#A9A0FF]"
+                      aria-hidden="true"
+                    >
+                      <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
+                      <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                      <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
+                    </svg>
+                    <EditableText field="instagramHandle" />
+                  </a>
+                )}
             </div>
           </div>
         </footer>
@@ -827,10 +806,8 @@ function StorefrontShell({
         products={products}
         storeConfig={storeConfig}
         siteContent={siteContent}
-        user={user}
         onUpdateQty={onUpdateQty}
         onRemoveItem={onRemoveItem}
-        onSignInGoogle={onSignInGoogle}
         onSubmitOrder={onSubmitOrder}
         onOpenTracker={onOpenTracker}
       />

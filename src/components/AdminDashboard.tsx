@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -45,7 +45,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  DEFAULT_SITE_CONTENT,
   DEFAULT_STORE_CATEGORIES,
   DEFAULT_STORE_SIZE_CHARTS,
 } from '../data/seedCatalog';
@@ -73,6 +72,7 @@ import type {
 import { compressImageToDataUrl, removeBackgroundFromImage } from '../utils/imageUpload';
 import {
   type DateRangePreset,
+  type DeletedTextSnapshot,
   buildDefaultCustomSizeChartForProduct,
   computeCustomerOrderHistory,
   computePeriodComparison,
@@ -81,6 +81,7 @@ import {
   computeStatusFunnelStats,
   computeTopProducts,
   computeTotalStockFromSizes,
+  createDeletedFieldSnapshot,
   filterOrders,
   formatCurrency,
   generateCategoryId,
@@ -89,6 +90,7 @@ import {
   getSizeStock,
   getTotalProductStock,
   hasLowStockWarning,
+  hasVisibleText,
   mergeSiteContent,
   ordersToCsv,
   resolveStoreCategories,
@@ -310,6 +312,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [contentForm, setContentForm] = useState<SiteContent>(() =>
     mergeSiteContent(storeConfig.siteContent)
   );
+  const [lastDeletedAdminText, setLastDeletedAdminText] = useState<
+    Extract<DeletedTextSnapshot, { kind: 'field' }> | null
+  >(null);
+  const adminFieldBaselineRef = useRef<{ key: keyof SiteContent; text: string } | null>(null);
   const [sizeChartsForm, setSizeChartsForm] = useState<StoreSizeCharts>(() =>
     resolveStoreSizeCharts(storeConfig)
   );
@@ -4124,17 +4130,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <span>Вэб хуудас дээр шууд сонгож засах / зөөх</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setContentForm({ ...DEFAULT_SITE_CONTENT });
-                      showToast('Бүх текстийг анхны утга руу буцаалаа. Хадгалах товч дарна уу.');
-                    }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Анхны утга</span>
-                  </button>
+                  {lastDeletedAdminText && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContentForm((prev) => ({
+                          ...prev,
+                          [lastDeletedAdminText.key]: lastDeletedAdminText.text,
+                        }));
+                        adminFieldBaselineRef.current = {
+                          key: lastDeletedAdminText.key,
+                          text: lastDeletedAdminText.text,
+                        };
+                        setLastDeletedAdminText(null);
+                      }}
+                      title={`Сүүлд устгасан текстийг сэргээх: ${lastDeletedAdminText.text}`}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer`}
+                    >
+                      <Undo2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="max-w-[180px] truncate">
+                        Сэргээх: &ldquo;{lastDeletedAdminText.text.trim()}&rdquo;
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="submit"
                     disabled={busyAction}
@@ -4704,20 +4722,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       >
                         {field.label}
                       </label>
-                      {contentForm[field.key] !== DEFAULT_SITE_CONTENT[field.key] && (
+                      {hasVisibleText(contentForm[field.key]) ? (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const snap = createDeletedFieldSnapshot({
+                              key: field.key,
+                              label: field.label,
+                              text: contentForm[field.key],
+                            });
+                            if (snap && snap.kind === 'field') {
+                              setLastDeletedAdminText(snap);
+                            }
+                            adminFieldBaselineRef.current = null;
                             setContentForm((prev) => ({
                               ...prev,
-                              [field.key]: DEFAULT_SITE_CONTENT[field.key],
-                            }))
-                          }
+                              [field.key]: '',
+                            }));
+                          }}
+                          className="text-[11px] text-rose-400 hover:underline cursor-pointer"
+                        >
+                          Устгах
+                        </button>
+                      ) : lastDeletedAdminText?.key === field.key ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContentForm((prev) => ({
+                              ...prev,
+                              [field.key]: lastDeletedAdminText.text,
+                            }));
+                            adminFieldBaselineRef.current = {
+                              key: field.key,
+                              text: lastDeletedAdminText.text,
+                            };
+                            setLastDeletedAdminText(null);
+                          }}
                           className={`text-[11px] hover:underline cursor-pointer ${t.accentText}`}
                         >
                           Сэргээх
                         </button>
-                      )}
+                      ) : null}
                     </div>
                     {field.multiline ? (
                       <textarea
@@ -4725,9 +4770,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         rows={2}
                         maxLength={400}
                         value={contentForm[field.key]}
-                        onChange={(e) =>
-                          setContentForm((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
+                        onFocus={() => {
+                          const cur = contentForm[field.key];
+                          adminFieldBaselineRef.current = hasVisibleText(cur)
+                            ? { key: field.key, text: cur }
+                            : null;
+                        }}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          const prevVal = contentForm[field.key];
+                          if (hasVisibleText(nextVal)) {
+                            if (
+                              !adminFieldBaselineRef.current ||
+                              adminFieldBaselineRef.current.key !== field.key ||
+                              nextVal.length >= adminFieldBaselineRef.current.text.length
+                            ) {
+                              adminFieldBaselineRef.current = { key: field.key, text: nextVal };
+                            }
+                          } else if (hasVisibleText(prevVal)) {
+                            const remembered =
+                              adminFieldBaselineRef.current?.key === field.key &&
+                              hasVisibleText(adminFieldBaselineRef.current.text)
+                                ? adminFieldBaselineRef.current.text
+                                : prevVal;
+                            const snap = createDeletedFieldSnapshot({
+                              key: field.key,
+                              label: field.label,
+                              text: remembered,
+                            });
+                            if (snap && snap.kind === 'field') {
+                              setLastDeletedAdminText(snap);
+                            }
+                            adminFieldBaselineRef.current = null;
+                          }
+                          setContentForm((prev) => ({ ...prev, [field.key]: nextVal }));
+                        }}
                         className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs leading-relaxed ${t.input}`}
                       />
                     ) : (
@@ -4736,9 +4813,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         type="text"
                         maxLength={400}
                         value={contentForm[field.key]}
-                        onChange={(e) =>
-                          setContentForm((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
+                        onFocus={() => {
+                          const cur = contentForm[field.key];
+                          adminFieldBaselineRef.current = hasVisibleText(cur)
+                            ? { key: field.key, text: cur }
+                            : null;
+                        }}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          const prevVal = contentForm[field.key];
+                          if (hasVisibleText(nextVal)) {
+                            if (
+                              !adminFieldBaselineRef.current ||
+                              adminFieldBaselineRef.current.key !== field.key ||
+                              nextVal.length >= adminFieldBaselineRef.current.text.length
+                            ) {
+                              adminFieldBaselineRef.current = { key: field.key, text: nextVal };
+                            }
+                          } else if (hasVisibleText(prevVal)) {
+                            const remembered =
+                              adminFieldBaselineRef.current?.key === field.key &&
+                              hasVisibleText(adminFieldBaselineRef.current.text)
+                                ? adminFieldBaselineRef.current.text
+                                : prevVal;
+                            const snap = createDeletedFieldSnapshot({
+                              key: field.key,
+                              label: field.label,
+                              text: remembered,
+                            });
+                            if (snap && snap.kind === 'field') {
+                              setLastDeletedAdminText(snap);
+                            }
+                            adminFieldBaselineRef.current = null;
+                          }
+                          setContentForm((prev) => ({ ...prev, [field.key]: nextVal }));
+                        }}
                         className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
                       />
                     )}

@@ -5,13 +5,14 @@ import {
   formatCurrency,
   getCategoryLabel,
   getSizeStock,
+  hasVisibleText,
   recommendSize,
   recommendSizeForProduct,
   resolveProductSizeChart,
   resolveStoreSizeCharts,
 } from '../utils/storeLogic';
 import { MotifRenderer } from './ChromeMotifs';
-import { EditableText } from './VisualTextEditor';
+import { EditableText, useVisualEditor } from './VisualTextEditor';
 
 type ChartTab = 'product' | 'tops' | 'tees' | 'bottoms' | 'accessories';
 
@@ -44,6 +45,7 @@ export const SizingPage: React.FC<SizingPageProps> = ({
   onBackHome,
   onOpenCollectionPage,
 }) => {
+  const { isEditMode, selectField } = useVisualEditor();
   const activeProducts = useMemo(() => products.filter((p) => p.active), [products]);
   const [selectedProductId, setSelectedProductId] = useState<string>(
     () => activeProducts[0]?.id ?? ''
@@ -121,40 +123,63 @@ export const SizingPage: React.FC<SizingPageProps> = ({
       ? getSizeStock(selectedProduct, productMatch.recommendedSize)
       : 0;
 
+  const hasBackHome = hasVisibleText(siteContent.sizingBackHomeLabel);
+  const hasSizingBadge = hasVisibleText(siteContent.sizingBadge);
+  const hasKicker = hasVisibleText(siteContent.sizingKicker);
+  const hasTitle =
+    hasVisibleText(siteContent.sizingTitle) || hasVisibleText(siteContent.sizingScript);
+
   return (
     <section className="mx-auto max-w-[1280px] px-6 py-10 lg:py-14">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <button
-          type="button"
-          onClick={onBackHome}
-          className="inline-flex items-center gap-2 text-xs font-medium text-[#A4A4C8] hover:text-[#FFFFFF] transition-colors cursor-pointer"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          <EditableText field="sizingBackHomeLabel" />
-        </button>
-        <EditableText
-          field="sizingBadge"
-          className="font-mono-data text-xs text-[#A9A0FF]"
-        />
-      </div>
+      {(hasBackHome || hasSizingBadge) && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+          {hasBackHome ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                if (isEditMode) {
+                  e.preventDefault();
+                  selectField('sizingBackHomeLabel');
+                  return;
+                }
+                onBackHome();
+              }}
+              className="inline-flex items-center gap-2 text-xs font-medium text-[#A4A4C8] hover:text-[#FFFFFF] transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <EditableText field="sizingBackHomeLabel" />
+            </button>
+          ) : (
+            <span />
+          )}
+          <EditableText
+            field="sizingBadge"
+            className="font-mono-data text-xs text-[#A9A0FF]"
+          />
+        </div>
+      )}
 
       {/* Page Header */}
       <div className="border-b border-[rgba(132,124,250,0.2)] pb-6">
-        <div className="flex items-center gap-3">
-          <EditableText
-            as="p"
-            field="sizingKicker"
-            className="font-pixel text-[11px] tracking-[0.14em] text-[#A9A0FF]"
-          />
-          <div className="checker-strip h-2 w-12 opacity-65" aria-hidden="true" />
-        </div>
-        <h1 className="font-display mt-2 text-4xl font-semibold text-[#F2F0FA] sm:text-5xl">
-          <EditableText field="sizingTitle" />{' '}
-          <EditableText
-            field="sizingScript"
-            className="font-display italic font-semibold text-[#EFE0F7]"
-          />
-        </h1>
+        {hasKicker && (
+          <div className="flex items-center gap-3">
+            <EditableText
+              as="p"
+              field="sizingKicker"
+              className="font-pixel text-[11px] tracking-[0.14em] text-[#A9A0FF]"
+            />
+            <div className="checker-strip h-2 w-12 opacity-65" aria-hidden="true" />
+          </div>
+        )}
+        {hasTitle && (
+          <h1 className="font-display mt-2 text-4xl font-semibold text-[#F2F0FA] sm:text-5xl">
+            <EditableText field="sizingTitle" />{' '}
+            <EditableText
+              field="sizingScript"
+              className="font-display italic font-semibold text-[#EFE0F7]"
+            />
+          </h1>
+        )}
         <EditableText
           as="p"
           field="sizingSubtitle"
@@ -328,14 +353,16 @@ export const SizingPage: React.FC<SizingPageProps> = ({
         {/* Live Matched Product Size Output */}
         <div className="cosmic-glass flex flex-col justify-between rounded-md border border-[rgba(132,124,250,0.3)] p-6 lg:col-span-5">
           <div>
-            <div className="flex items-center gap-2 text-[#A9A0FF]">
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
-              <EditableText
-                as="p"
-                field="sizingResultKicker"
-                className="font-pixel text-[10px] tracking-[0.14em]"
-              />
-            </div>
+            {hasVisibleText(siteContent.sizingResultKicker) && (
+              <div className="flex items-center gap-2 text-[#A9A0FF]">
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                <EditableText
+                  as="p"
+                  field="sizingResultKicker"
+                  className="font-pixel text-[10px] tracking-[0.14em]"
+                />
+              </div>
+            )}
 
             {selectedProduct && (
               <div className="mt-4 flex items-center gap-3.5 rounded-md border border-[rgba(132,124,250,0.24)] bg-[#060616]/90 p-3.5">
@@ -475,6 +502,12 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                   href={siteContent.instagramUrl || 'https://instagram.com/zyvesque'}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(e) => {
+                    if (isEditMode) {
+                      e.preventDefault();
+                      selectField('instagramHandle');
+                    }
+                  }}
                   className="font-pixel inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-5 py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] transition-all cursor-pointer"
                 >
                   <span>
@@ -482,10 +515,17 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                   </span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </a>
-                {selectedProduct && (
+                {selectedProduct && hasVisibleText(siteContent.sizingInspectBtn) && (
                   <button
                     type="button"
-                    onClick={() => onInspectProduct(selectedProduct)}
+                    onClick={(e) => {
+                      if (isEditMode) {
+                        e.preventDefault();
+                        selectField('sizingInspectBtn');
+                        return;
+                      }
+                      onInspectProduct(selectedProduct);
+                    }}
                     className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-[rgba(132,124,250,0.26)] px-4 py-2.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] transition-colors cursor-pointer"
                   >
                     <EditableText field="sizingInspectBtn" />
@@ -495,44 +535,73 @@ export const SizingPage: React.FC<SizingPageProps> = ({
               </>
         ) : selectedProduct ? (
           <>
-            <button
-              type="button"
-              disabled={recommendedStock <= 0}
-              onClick={() => onAddToBag(selectedProduct, productMatch.recommendedSize)}
-              className="font-pixel inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-5 py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] disabled:cursor-not-allowed disabled:opacity-40 transition-all cursor-pointer"
-            >
-              <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>
-                {recommendedStock > 0 ? (
-                  <>
-                    {productMatch.recommendedSize} <EditableText field="sizingAddSizeCtaSuffix" />
-                  </>
-                ) : (
-                  <>
-                    {productMatch.recommendedSize} · <EditableText field="productOutOfStockLabel" />
-                  </>
-                )}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onInspectProduct(selectedProduct)}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-[rgba(132,124,250,0.26)] px-4 py-2.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] transition-colors cursor-pointer"
-            >
-              <EditableText field="sizingInspectBtn" />
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            {(recommendedStock > 0
+              ? hasVisibleText(siteContent.sizingAddSizeCtaSuffix)
+              : hasVisibleText(siteContent.productOutOfStockLabel)) && (
+              <button
+                type="button"
+                disabled={!isEditMode && recommendedStock <= 0}
+                onClick={(e) => {
+                  if (isEditMode) {
+                    e.preventDefault();
+                    selectField(
+                      recommendedStock > 0 ? 'sizingAddSizeCtaSuffix' : 'productOutOfStockLabel'
+                    );
+                    return;
+                  }
+                  onAddToBag(selectedProduct, productMatch.recommendedSize);
+                }}
+                className="font-pixel inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-5 py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] disabled:cursor-not-allowed disabled:opacity-40 transition-all cursor-pointer"
+              >
+                <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {recommendedStock > 0 ? (
+                    <>
+                      {productMatch.recommendedSize} <EditableText field="sizingAddSizeCtaSuffix" />
+                    </>
+                  ) : (
+                    <>
+                      {productMatch.recommendedSize} · <EditableText field="productOutOfStockLabel" />
+                    </>
+                  )}
+                </span>
+              </button>
+            )}
+            {hasVisibleText(siteContent.sizingInspectBtn) && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  if (isEditMode) {
+                    e.preventDefault();
+                    selectField('sizingInspectBtn');
+                    return;
+                  }
+                  onInspectProduct(selectedProduct);
+                }}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-[rgba(132,124,250,0.26)] px-4 py-2.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] transition-colors cursor-pointer"
+              >
+                <EditableText field="sizingInspectBtn" />
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </>
-        ) : (
+        ) : hasVisibleText(siteContent.heroPrimaryCta) ? (
           <button
             type="button"
-            onClick={onOpenCollectionPage}
+            onClick={(e) => {
+              if (isEditMode) {
+                e.preventDefault();
+                selectField('heroPrimaryCta');
+                return;
+              }
+              onOpenCollectionPage();
+            }}
             className="font-pixel inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-5 py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] transition-all cursor-pointer"
           >
             <EditableText field="heroPrimaryCta" />
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
-        )}
+        ) : null}
       </div>
     </div>
   </div>
@@ -553,50 +622,65 @@ export const SizingPage: React.FC<SizingPageProps> = ({
         />
       </div>
 
-      <div
-        role="tablist"
-        aria-label="Хэмжээний хүснэгт сонгох"
-        className="cosmic-panel flex flex-wrap gap-1 rounded-md border border-[rgba(132,124,250,0.22)] p-1"
-      >
-        {selectedProductChart?.isCustom && selectedProduct && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={chartTab === 'product'}
-            onClick={() => setChartTab('product')}
-            className={`rounded px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-              chartTab === 'product'
-                ? 'bg-[#8E82FA] text-[#04030D]'
-                : 'text-[#EFE0F7] hover:text-[#FFFFFF]'
-            }`}
-          >
-            {selectedProduct.name} (Тусгай)
-          </button>
-        )}
-        {(
-          [
-            ['tops', 'sizingTabTops'],
-            ['tees', 'sizingTabTees'],
-            ['bottoms', 'sizingTabBottoms'],
-            ['accessories', 'sizingTabAccessories'],
-          ] as const
-        ).map(([id, fieldKey]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={chartTab === id}
-            onClick={() => setChartTab(id)}
-            className={`rounded px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-              chartTab === id
-                ? 'bg-[#8E82FA] text-[#04030D]'
-                : 'text-[#A4A4C8] hover:text-[#FFFFFF]'
-            }`}
-          >
-            <EditableText field={fieldKey} />
-          </button>
-        ))}
-      </div>
+      {((selectedProductChart?.isCustom && selectedProduct) ||
+        hasVisibleText(siteContent.sizingTabTops) ||
+        hasVisibleText(siteContent.sizingTabTees) ||
+        hasVisibleText(siteContent.sizingTabBottoms) ||
+        hasVisibleText(siteContent.sizingTabAccessories)) && (
+        <div
+          role="tablist"
+          aria-label="Хэмжээний хүснэгт сонгох"
+          className="cosmic-panel flex flex-wrap gap-1 rounded-md border border-[rgba(132,124,250,0.22)] p-1"
+        >
+          {selectedProductChart?.isCustom && selectedProduct && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={chartTab === 'product'}
+              onClick={() => setChartTab('product')}
+              className={`rounded px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                chartTab === 'product'
+                  ? 'bg-[#8E82FA] text-[#04030D]'
+                  : 'text-[#EFE0F7] hover:text-[#FFFFFF]'
+              }`}
+            >
+              {selectedProduct.name} (Тусгай)
+            </button>
+          )}
+          {(
+            [
+              ['tops', 'sizingTabTops'],
+              ['tees', 'sizingTabTees'],
+              ['bottoms', 'sizingTabBottoms'],
+              ['accessories', 'sizingTabAccessories'],
+            ] as const
+          )
+            .filter(([, fieldKey]) => hasVisibleText(siteContent[fieldKey]))
+            .map(([id, fieldKey]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={chartTab === id}
+                onClick={(e) => {
+                  if (isEditMode) {
+                    e.preventDefault();
+                    selectField(fieldKey);
+                    return;
+                  }
+                  setChartTab(id);
+                }}
+                className={`rounded px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                  chartTab === id
+                    ? 'bg-[#8E82FA] text-[#04030D]'
+                    : 'text-[#A4A4C8] hover:text-[#FFFFFF]'
+                }`}
+              >
+                <EditableText field={fieldKey} />
+              </button>
+            ))}
+        </div>
+      )}
         </div>
 
         {(chartTab === 'tops' || chartTab === 'tees' || showingCustomTops) && (

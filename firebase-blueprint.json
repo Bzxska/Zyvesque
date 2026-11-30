@@ -136,7 +136,7 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_-]+$",
-          "description": "Authenticated customer UID."
+          "description": "Authenticated customer UID or 'guest' for unauthenticated checkout."
         },
         "customerName": {
           "type": "string",
@@ -404,7 +404,7 @@
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Bank transfer customer orders; owner and admin read, customer create with pending_verification, admin verification and fulfillment updates."
+      "description": "Bank transfer customer orders; owner and admin read, authenticated or guest create with pending_verification, admin verification and fulfillment updates."
     },
     "/storeConfig/{configId}": {
       "schema": { "$ref": "#/entities/StoreConfig" },

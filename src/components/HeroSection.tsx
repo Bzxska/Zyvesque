@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { SiteContent } from '../types/store';
+import { hasVisibleText } from '../utils/storeLogic';
 import {
   ChromeChainStarMotif,
   ChromeSpikeStar,
@@ -19,7 +20,14 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   siteContent,
   onExploreCollection,
 }) => {
-  const { isEditMode } = useVisualEditor();
+  const { isEditMode, selectField } = useVisualEditor();
+
+  const hasHeroTitle =
+    hasVisibleText(siteContent.heroTitlePrefix) ||
+    hasVisibleText(siteContent.heroTitleHighlight) ||
+    hasVisibleText(siteContent.heroTitleScript);
+  const hasBannerCard =
+    hasVisibleText(siteContent.heroRightTag) || hasVisibleText(siteContent.heroRightNote);
 
   return (
     <section className="relative overflow-hidden border-b border-[rgba(132,124,250,0.18)] bg-transparent">
@@ -32,8 +40,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       <div className="relative mx-auto max-w-[1160px] px-6 pt-10 pb-8 sm:pt-12 sm:pb-10 lg:pt-14 lg:pb-10">
         <div className="mx-auto flex flex-col items-center text-center">
           {/* Top Release Pill */}
-          {(isEditMode || siteContent.heroRightLabel.trim().length > 0) && (
-            <div className="enter-fade enter-stagger-1 cosmic-glass mb-6 inline-flex items-center gap-2.5 rounded-full border border-[rgba(132,124,250,0.32)] px-4 py-1.5 text-[11px] tracking-[0.14em] text-[#EFE0F7]">
+          {hasVisibleText(siteContent.heroRightLabel) && (
+            <div
+              onClick={isEditMode ? () => selectField('heroRightLabel') : undefined}
+              className={`enter-fade enter-stagger-1 cosmic-glass mb-6 inline-flex items-center gap-2.5 rounded-full border border-[rgba(132,124,250,0.32)] px-4 py-1.5 text-[11px] tracking-[0.14em] text-[#EFE0F7] ${
+                isEditMode ? 'cursor-pointer' : ''
+              }`}
+            >
               <WireframeEyeGlyph className="h-3.5 w-6 text-[#A9A0FF]" />
               <EditableText field="heroRightLabel" className="font-pixel uppercase" />
               <WireframeEyeGlyph className="h-3.5 w-6 text-[#A9A0FF]" />
@@ -102,14 +115,19 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
               <div className="-mt-4 relative z-20 flex flex-col items-center">
                 <ZyvesqueWordmark className="h-auto w-full max-w-[320px] drop-shadow-[0_12px_34px_rgba(74,58,240,0.55)] sm:max-w-[380px]" />
-                <div className="mt-1.5 flex items-center gap-3">
-                  <div className="checker-strip h-2 w-12 opacity-75" aria-hidden="true" />
-                  <EditableText
-                    field="heroShowcaseFooter"
-                    className="font-mono-data text-[11px] tracking-[0.18em] text-[#C6C0FF]"
-                  />
-                  <div className="checker-strip h-2 w-12 opacity-75" aria-hidden="true" />
-                </div>
+                {hasVisibleText(siteContent.heroShowcaseFooter) && (
+                  <div
+                    onClick={isEditMode ? () => selectField('heroShowcaseFooter') : undefined}
+                    className={`mt-1.5 flex items-center gap-3 ${isEditMode ? 'cursor-pointer' : ''}`}
+                  >
+                    <div className="checker-strip h-2 w-12 opacity-75" aria-hidden="true" />
+                    <EditableText
+                      field="heroShowcaseFooter"
+                      className="font-mono-data text-[11px] tracking-[0.18em] text-[#C6C0FF]"
+                    />
+                    <div className="checker-strip h-2 w-12 opacity-75" aria-hidden="true" />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -123,14 +141,24 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           </div>
 
           {/* Centered Display Headline */}
-          <h1 className="enter-fade enter-stagger-2 font-display text-balance mx-auto mt-4 sm:mt-5 max-w-4xl text-center text-[clamp(2.25rem,4.6vw,4rem)] font-semibold leading-[1.06] tracking-tight text-[#F2F0FA]">
-            <EditableText field="heroTitlePrefix" />{' '}
-            <EditableText field="heroTitleHighlight" className="chrome-text uppercase tracking-[0.04em]" />{' '}
-            <EditableText
-              field="heroTitleScript"
-              className="font-display italic font-semibold text-[#EFE0F7]"
-            />
-          </h1>
+          {hasHeroTitle && (
+            <h1 className="enter-fade enter-stagger-2 font-display text-balance mx-auto mt-4 sm:mt-5 max-w-4xl text-center text-[clamp(2.25rem,4.6vw,4rem)] font-semibold leading-[1.06] tracking-tight text-[#F2F0FA]">
+              {hasVisibleText(siteContent.heroTitlePrefix) && (
+                <>
+                  <EditableText field="heroTitlePrefix" />{' '}
+                </>
+              )}
+              {hasVisibleText(siteContent.heroTitleHighlight) && (
+                <>
+                  <EditableText field="heroTitleHighlight" className="chrome-text uppercase tracking-[0.04em]" />{' '}
+                </>
+              )}
+              <EditableText
+                field="heroTitleScript"
+                className="font-display italic font-semibold text-[#EFE0F7]"
+              />
+            </h1>
+          )}
 
           {/* Centered Mongolian Craftsmanship & First Drop Manifesto */}
           <EditableText
@@ -140,47 +168,77 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           />
 
           {/* Centered Primary Action Button */}
-          <div className="enter-fade enter-stagger-3 mt-5 sm:mt-6 flex items-center justify-center">
-            <button
-              type="button"
-              onClick={onExploreCollection}
-              className="font-pixel inline-flex items-center gap-2.5 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-7 py-3.5 text-xs tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A9A0FF]"
-            >
-              <EditableText field="heroPrimaryCta" />
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
+          {hasVisibleText(siteContent.heroPrimaryCta) && (
+            <div className="enter-fade enter-stagger-3 mt-5 sm:mt-6 flex items-center justify-center">
+              <button
+                type="button"
+                onClick={(e) => {
+                  if (isEditMode) {
+                    e.preventDefault();
+                    selectField('heroPrimaryCta');
+                    return;
+                  }
+                  onExploreCollection();
+                }}
+                className="font-pixel inline-flex items-center gap-2.5 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-7 py-3.5 text-xs tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A9A0FF]"
+              >
+                <EditableText field="heroPrimaryCta" />
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
           {/* Centered Mongolian Origin & First Release Banner Card */}
-          <div className="enter-fade enter-stagger-3 reticle-frame cosmic-glass mx-auto mt-6 w-full max-w-3xl rounded-md border border-[rgba(132,124,250,0.28)] px-5 py-3">
-            <div className="flex flex-col items-center justify-between gap-3 text-center sm:flex-row sm:text-left">
-              <div className="flex items-center gap-3">
-                <ChromeChainStarMotif className="h-7 w-7 shrink-0" />
-                <EditableText
-                  field="heroRightTag"
-                  className="font-pixel rounded border border-[rgba(169,160,255,0.35)] bg-[#5848F2]/20 px-2.5 py-1 text-[10px] tracking-[0.14em] text-[#EFE0F7]"
-                />
+          {hasBannerCard && (
+            <div
+              onClick={
+                isEditMode
+                  ? () =>
+                      selectField(
+                        hasVisibleText(siteContent.heroRightTag) ? 'heroRightTag' : 'heroRightNote'
+                      )
+                  : undefined
+              }
+              className="enter-fade enter-stagger-3 reticle-frame cosmic-glass mx-auto mt-6 w-full max-w-3xl rounded-md border border-[rgba(132,124,250,0.28)] px-5 py-3"
+            >
+              <div className="flex flex-col items-center justify-between gap-3 text-center sm:flex-row sm:text-left">
+                {hasVisibleText(siteContent.heroRightTag) && (
+                  <div className="flex items-center gap-3">
+                    <ChromeChainStarMotif className="h-7 w-7 shrink-0" />
+                    <EditableText
+                      field="heroRightTag"
+                      className="font-pixel rounded border border-[rgba(169,160,255,0.35)] bg-[#5848F2]/20 px-2.5 py-1 text-[10px] tracking-[0.14em] text-[#EFE0F7]"
+                    />
+                  </div>
+                )}
+                {hasVisibleText(siteContent.heroRightNote) && (
+                  <p className="text-xs leading-relaxed text-[#E2E0F5] sm:text-sm">
+                    <EditableText field="heroRightNote" />
+                    {!siteContent.heroRightNote.includes('Орон нутаг') && (
+                      <>
+                        {' '}
+                        <span className="font-medium text-[#C6C0FF]">· Орон нутагруу хүргэнэ.</span>
+                      </>
+                    )}
+                  </p>
+                )}
               </div>
-              <p className="text-xs leading-relaxed text-[#E2E0F5] sm:text-sm">
-                <EditableText field="heroRightNote" />
-                {siteContent.heroRightNote.trim().length > 0 &&
-                  !siteContent.heroRightNote.includes('Орон нутаг') && (
-                    <>
-                      {' '}
-                      <span className="font-medium text-[#C6C0FF]">· Орон нутагруу хүргэнэ.</span>
-                    </>
-                  )}
-              </p>
             </div>
-          </div>
+          )}
 
           {/* Centered Instagram Link */}
-          {siteContent.instagramUrl && (
+          {hasVisibleText(siteContent.instagramUrl) && hasVisibleText(siteContent.instagramHandle) && (
             <div className="enter-fade enter-stagger-4 mt-4 flex items-center justify-center text-xs text-[#A4A4C8]">
               <a
                 href={siteContent.instagramUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (isEditMode) {
+                    e.preventDefault();
+                    selectField('instagramHandle');
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 font-medium text-[#EFE0F7] hover:text-[#A9A0FF] transition-colors whitespace-nowrap"
               >
                 <svg
@@ -198,7 +256,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
                 </svg>
                 <span>
-                  Instagram: <EditableText field="instagramHandle">{siteContent.instagramHandle || '@zyvesque'}</EditableText>
+                  Instagram: <EditableText field="instagramHandle" />
                 </span>
               </a>
             </div>

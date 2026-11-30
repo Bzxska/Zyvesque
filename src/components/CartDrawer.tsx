@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import type { User } from 'firebase/auth';
 import { AlertCircle, ArrowLeft, Check, Copy, Landmark, Minus, Plus, Tag, Trash2, X } from 'lucide-react';
 import type {
   CartItem,
@@ -10,14 +9,24 @@ import type {
   SiteContent,
   StoreConfig,
 } from '../types/store';
+import { MONGOLIAN_BANKS, OTHER_BANK_OPTION } from '../data/mongoliaBanks';
 import {
+  MONGOLIA_LOCATIONS,
+  getSubDistrictsForProvince,
+  getUnitsForSubDistrict,
+} from '../data/mongoliaLocations';
+import {
+  type DeliveryAddressErrors,
+  type StructuredDeliveryAddress,
   buildDefaultTransferRef,
+  buildFormattedShippingAddress,
   calculateOrderSummary,
   calculateSubtotal,
   formatCurrency,
   getSizeStock,
   validateCheckoutForm,
   validatePromoCode,
+  validateStructuredDeliveryAddress,
 } from '../utils/storeLogic';
 import { MotifRenderer } from './ChromeMotifs';
 
@@ -28,11 +37,9 @@ interface CartDrawerProps {
   products: Product[];
   storeConfig: StoreConfig;
   siteContent: SiteContent;
-  user: User | null;
   onUpdateQty: (productId: string, size: string, delta: number) => void;
   onRemoveItem: (productId: string, size: string) => void;
-  onSignInGoogle: () => Promise<User | null>;
-  onSubmitOrder: (form: CheckoutFormInput, asPreviewLocal: boolean) => Promise<Order>;
+  onSubmitOrder: (form: CheckoutFormInput) => Promise<Order>;
   onOpenTracker: () => void;
 }
 
@@ -45,10 +52,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   products,
   storeConfig,
   siteContent,
-  user,
   onUpdateQty,
   onRemoveItem,
-  onSignInGoogle,
   onSubmitOrder,
   onOpenTracker,
 }) => {
@@ -66,17 +71,27 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [promoFeedback, setPromoFeedback] = useState<string | null>(null);
 
   const [form, setForm] = useState<CheckoutFormInput>({
-    customerName: user?.displayName ?? '',
-    customerEmail: user?.email ?? '',
+    customerName: '',
+    customerEmail: '',
     customerPhone: '',
     shippingAddress: '',
-    city: '',
+    city: 'Улаанбаатар',
     postalCode: '',
     bankTransferRef: '',
     senderBankName: '',
-    senderAccountName: user?.displayName ?? '',
+    senderAccountName: '',
     transferNote: '',
   });
+  const [selectedBankOption, setSelectedBankOption] = useState<string>('');
+  const [addressParts, setAddressParts] = useState<StructuredDeliveryAddress>({
+    provinceCity: 'Улаанбаатар',
+    districtSoum: '',
+    khorooBag: '',
+    building: '',
+    apartment: '',
+    extraNote: '',
+  });
+  const [addressErrors, setAddressErrors] = useState<DeliveryAddressErrors>({});
 
   if (!isOpen) return null;
 
@@ -137,7 +152,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       ? `${cleanName} 99112233`
       : 'Бат-Эрдэнэ 99112233';
 
-  const handleCheckoutSubmit = async (asPreviewLocal: boolean) => {
+  const handleCheckoutSubmit = async () => {
     setSubmitError(null);
     setMemoConfirmError(null);
 
@@ -151,14 +166,19 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       }
     }
 
+    const formattedAddress = buildFormattedShippingAddress(addressParts);
     const preparedForm: CheckoutFormInput = {
       ...form,
+      city: addressParts.provinceCity.trim(),
+      shippingAddress: formattedAddress,
       postalCode: form.postalCode.trim() || '00000',
       bankTransferRef: buildDefaultTransferRef(form.customerName, form.customerPhone),
       promoCode: totals.appliedPromoCode,
     };
+    const addressValidation = validateStructuredDeliveryAddress(addressParts);
     const validation = validateCheckoutForm(preparedForm);
-    if (!validation.valid || !confirmedMemoIdentity) {
+    if (!addressValidation.valid || !validation.valid || !confirmedMemoIdentity) {
+      setAddressErrors(addressValidation.errors);
       setFieldErrors(validation.errors);
       if (!confirmedMemoIdentity) {
         setMemoConfirmError(
@@ -167,18 +187,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       }
       return;
     }
+    setAddressErrors({});
 
     setSubmitting(true);
     try {
-      if (!asPreviewLocal && !user) {
-        const signedIn = await onSignInGoogle();
-        if (!signedIn) {
-          setSubmitError('Firebase-д захиалга бүртгэхийн тулд Google эрхээр нэвтрэх шаардлагатай.');
-          setSubmitting(false);
-          return;
-        }
-      }
-      const order = await onSubmitOrder(preparedForm, asPreviewLocal);
+      const order = await onSubmitOrder(preparedForm);
       setConfirmedOrder(order);
       setConfirmedMemoIdentity(false);
       setAppliedPromoCode(undefined);
@@ -425,7 +438,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 id="bank-transfer-checkout-form"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void handleCheckoutSubmit(!user);
+                  void handleCheckoutSubmit();
                 }}
                 noValidate
                 className="space-y-4"
@@ -469,14 +482,21 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
                 <div>
                   <label htmlFor="chk-phone" className="block text-xs text-[#9B9BC2]">
-                    Холбоо барих утас *
+                    Холбоо барих утас (8 орон) *
                   </label>
                   <input
                     id="chk-phone"
                     type="tel"
+                    inputMode="numeric"
+                    maxLength={8}
                     value={form.customerPhone}
-                    onChange={(e) => handleFieldChange('customerPhone', e.target.value)}
-                    placeholder="+976 9911 2233"
+                    onChange={(e) =>
+                      handleFieldChange(
+                        'customerPhone',
+                        e.target.value.replace(/\D/g, '').slice(0, 8)
+                      )
+                    }
+                    placeholder="99112233"
                     className="mt-1 w-full rounded border border-[rgba(132,124,250,0.2)] bg-[#050512] px-3 py-2 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#8E82FA] focus:outline-none"
                   />
                   {fieldErrors.customerPhone && (
@@ -484,38 +504,230 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   )}
                 </div>
 
-                <div>
-                  <label htmlFor="chk-address" className="block text-xs text-[#9B9BC2]">
-                    Хүргэлтийн хаяг *
-                  </label>
-                  <input
-                    id="chk-address"
-                    type="text"
-                    value={form.shippingAddress}
-                    onChange={(e) => handleFieldChange('shippingAddress', e.target.value)}
-                    placeholder="Сүхбаатар дүүрэг, 1-р хороо, 42-15"
-                    className="mt-1 w-full rounded border border-[rgba(132,124,250,0.2)] bg-[#050512] px-3 py-2 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#8E82FA] focus:outline-none"
-                  />
-                  {fieldErrors.shippingAddress && (
-                    <p className="mt-1 text-[11px] text-rose-400">{fieldErrors.shippingAddress}</p>
-                  )}
-                </div>
+                {/* Structured Mongolia Delivery Location */}
+                {(() => {
+                  const subDistricts = getSubDistrictsForProvince(addressParts.provinceCity);
+                  const unitOptions = getUnitsForSubDistrict(
+                    addressParts.provinceCity,
+                    addressParts.districtSoum
+                  );
+                  return (
+                    <div className="space-y-3.5">
+                      <div>
+                        <label
+                          htmlFor="chk-city"
+                          className="block text-[11px] font-medium tracking-wider text-[#9B9BC2] uppercase"
+                        >
+                          ХОТ / АЙМАГ <span className="text-rose-400">*</span>
+                        </label>
+                        <select
+                          id="chk-city"
+                          value={addressParts.provinceCity}
+                          onChange={(e) => {
+                            const nextProvince = e.target.value;
+                            setAddressParts((prev) => ({
+                              ...prev,
+                              provinceCity: nextProvince,
+                              districtSoum: '',
+                              khorooBag: '',
+                            }));
+                            setForm((prev) => ({ ...prev, city: nextProvince }));
+                            setAddressErrors((prev) => {
+                              const next = { ...prev };
+                              delete next.provinceCity;
+                              delete next.districtSoum;
+                              delete next.khorooBag;
+                              return next;
+                            });
+                          }}
+                          className="mt-1.5 w-full rounded-md border border-[rgba(132,124,250,0.22)] bg-[#050512] px-3 py-2.5 text-xs text-[#F2F0FA] focus:border-[#8E82FA] focus:outline-none"
+                        >
+                          {MONGOLIA_LOCATIONS.map((prov) => (
+                            <option key={prov.id} value={prov.id}>
+                              {prov.name}
+                            </option>
+                          ))}
+                        </select>
+                        {addressErrors.provinceCity && (
+                          <p className="mt-1 text-[11px] text-rose-400">
+                            {addressErrors.provinceCity}
+                          </p>
+                        )}
+                      </div>
 
-                <div>
-                  <label htmlFor="chk-city" className="block text-xs text-[#9B9BC2]">
-                    Хот / Аймаг *
-                  </label>
-                  <input
-                    id="chk-city"
-                    type="text"
-                    value={form.city}
-                    onChange={(e) => handleFieldChange('city', e.target.value)}
-                    className="mt-1 w-full rounded border border-[rgba(132,124,250,0.2)] bg-[#050512] px-3 py-2 text-xs text-[#F2F0FA] focus:border-[#8E82FA] focus:outline-none"
-                  />
-                  {fieldErrors.city && (
-                    <p className="mt-1 text-[11px] text-rose-400">{fieldErrors.city}</p>
-                  )}
-                </div>
+                      <div>
+                        <label
+                          htmlFor="chk-district"
+                          className="block text-[11px] font-medium tracking-wider text-[#9B9BC2] uppercase"
+                        >
+                          ДҮҮРЭГ / СУМ <span className="text-rose-400">*</span>
+                        </label>
+                        <select
+                          id="chk-district"
+                          value={addressParts.districtSoum}
+                          onChange={(e) => {
+                            const nextDistrict = e.target.value;
+                            setAddressParts((prev) => ({
+                              ...prev,
+                              districtSoum: nextDistrict,
+                              khorooBag: '',
+                            }));
+                            setAddressErrors((prev) => {
+                              const next = { ...prev };
+                              delete next.districtSoum;
+                              delete next.khorooBag;
+                              return next;
+                            });
+                          }}
+                          className="mt-1.5 w-full rounded-md border border-[rgba(132,124,250,0.22)] bg-[#050512] px-3 py-2.5 text-xs text-[#F2F0FA] focus:border-[#8E82FA] focus:outline-none"
+                        >
+                          <option value="">Сонгох...</option>
+                          {subDistricts.map((sub) => (
+                            <option key={sub.name} value={sub.name}>
+                              {sub.name}
+                            </option>
+                          ))}
+                        </select>
+                        {addressErrors.districtSoum && (
+                          <p className="mt-1 text-[11px] text-rose-400">
+                            {addressErrors.districtSoum}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="chk-khoroo"
+                          className="block text-[11px] font-medium tracking-wider text-[#9B9BC2] uppercase"
+                        >
+                          ХОРОО / БАГ <span className="text-rose-400">*</span>
+                        </label>
+                        <select
+                          id="chk-khoroo"
+                          disabled={!addressParts.districtSoum}
+                          value={addressParts.khorooBag}
+                          onChange={(e) => {
+                            const nextUnit = e.target.value;
+                            setAddressParts((prev) => ({
+                              ...prev,
+                              khorooBag: nextUnit,
+                            }));
+                            if (addressErrors.khorooBag) {
+                              setAddressErrors((prev) => {
+                                const next = { ...prev };
+                                delete next.khorooBag;
+                                return next;
+                              });
+                            }
+                          }}
+                          className="mt-1.5 w-full rounded-md border border-[rgba(132,124,250,0.22)] bg-[#050512] px-3 py-2.5 text-xs text-[#F2F0FA] focus:border-[#8E82FA] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                        >
+                          <option value="">
+                            {addressParts.districtSoum ? 'Сонгох...' : 'Эхлээд дүүрэг / сум сонгоно уу'}
+                          </option>
+                          {unitOptions.map((unit) => (
+                            <option key={unit} value={unit}>
+                              {unit}
+                            </option>
+                          ))}
+                        </select>
+                        {addressErrors.khorooBag && (
+                          <p className="mt-1 text-[11px] text-rose-400">
+                            {addressErrors.khorooBag}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor="chk-building"
+                            className="block text-[11px] font-medium tracking-wider text-[#9B9BC2] uppercase"
+                          >
+                            БАЙР <span className="text-rose-400">*</span>
+                          </label>
+                          <input
+                            id="chk-building"
+                            type="text"
+                            maxLength={80}
+                            value={addressParts.building}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setAddressParts((prev) => ({ ...prev, building: val }));
+                              if (addressErrors.building) {
+                                setAddressErrors((prev) => {
+                                  const next = { ...prev };
+                                  delete next.building;
+                                  return next;
+                                });
+                              }
+                            }}
+                            placeholder="Байрны нэр, дугаар"
+                            className="mt-1.5 w-full rounded-md border border-[rgba(132,124,250,0.22)] bg-[#050512] px-3 py-2.5 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#8E82FA] focus:outline-none"
+                          />
+                          {addressErrors.building && (
+                            <p className="mt-1 text-[11px] text-rose-400">
+                              {addressErrors.building}
+                            </p>
+                          )}
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="chk-apartment"
+                            className="block text-[11px] font-medium tracking-wider text-[#9B9BC2] uppercase"
+                          >
+                            ТООТ <span className="text-rose-400">*</span>
+                          </label>
+                          <input
+                            id="chk-apartment"
+                            type="text"
+                            maxLength={40}
+                            value={addressParts.apartment}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setAddressParts((prev) => ({ ...prev, apartment: val }));
+                              if (addressErrors.apartment) {
+                                setAddressErrors((prev) => {
+                                  const next = { ...prev };
+                                  delete next.apartment;
+                                  return next;
+                                });
+                              }
+                            }}
+                            placeholder="Хаалганы тоот"
+                            className="mt-1.5 w-full rounded-md border border-[rgba(132,124,250,0.22)] bg-[#050512] px-3 py-2.5 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#8E82FA] focus:outline-none"
+                          />
+                          {addressErrors.apartment && (
+                            <p className="mt-1 text-[11px] text-rose-400">
+                              {addressErrors.apartment}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="chk-addr-extra"
+                          className="block text-[11px] font-medium tracking-wider text-[#9B9BC2] uppercase"
+                        >
+                          НЭМЭЛТ МЭДЭЭЛЭЛ
+                        </label>
+                        <input
+                          id="chk-addr-extra"
+                          type="text"
+                          maxLength={120}
+                          value={addressParts.extraNote ?? ''}
+                          onChange={(e) =>
+                            setAddressParts((prev) => ({ ...prev, extraNote: e.target.value }))
+                          }
+                          placeholder="Орц, давхар, орцны код гэх мэт"
+                          className="mt-1.5 w-full rounded-md border border-[rgba(132,124,250,0.22)] bg-[#050512] px-3 py-2.5 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#8E82FA] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="border-t border-[rgba(132,124,250,0.14)] pt-4">
                   <p className="text-xs font-semibold tracking-wide text-[#F2F0FA]">
@@ -528,14 +740,39 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     <label htmlFor="chk-bank" className="block text-xs text-[#9B9BC2]">
                       Шилжүүлсэн банк *
                     </label>
-                    <input
+                    <select
                       id="chk-bank"
-                      type="text"
-                      value={form.senderBankName}
-                      onChange={(e) => handleFieldChange('senderBankName', e.target.value)}
-                      placeholder="Хаан / Голомт / ХХБ"
-                      className="mt-1 w-full rounded border border-[rgba(132,124,250,0.2)] bg-[#050512] px-3 py-2 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#8E82FA] focus:outline-none"
-                    />
+                      value={selectedBankOption}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSelectedBankOption(val);
+                        if (val === OTHER_BANK_OPTION) {
+                          handleFieldChange('senderBankName', '');
+                        } else {
+                          handleFieldChange('senderBankName', val);
+                        }
+                      }}
+                      className="mt-1 w-full rounded border border-[rgba(132,124,250,0.2)] bg-[#050512] px-3 py-2 text-xs text-[#F2F0FA] focus:border-[#8E82FA] focus:outline-none"
+                    >
+                      <option value="">Сонгох...</option>
+                      {MONGOLIAN_BANKS.map((bank) => (
+                        <option key={bank} value={bank}>
+                          {bank}
+                        </option>
+                      ))}
+                      <option value={OTHER_BANK_OPTION}>{OTHER_BANK_OPTION}</option>
+                    </select>
+                    {selectedBankOption === OTHER_BANK_OPTION && (
+                      <input
+                        id="chk-bank-custom"
+                        type="text"
+                        maxLength={100}
+                        value={form.senderBankName}
+                        onChange={(e) => handleFieldChange('senderBankName', e.target.value)}
+                        placeholder="Банк эсвэл цахим хэтэвчний нэр"
+                        className="mt-2 w-full rounded border border-[rgba(132,124,250,0.2)] bg-[#050512] px-3 py-2 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#8E82FA] focus:outline-none"
+                      />
+                    )}
                     {fieldErrors.senderBankName && (
                       <p className="mt-1 text-[11px] text-rose-400">{fieldErrors.senderBankName}</p>
                     )}
@@ -674,6 +911,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <dt className="text-[#9B9BC2]">Утасны дугаар</dt>
                   <dd className="font-mono-data text-[#F2F0FA]">{confirmedOrder.customerPhone}</dd>
                 </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="shrink-0 text-[#9B9BC2]">Хүргэлтийн хаяг</dt>
+                  <dd className="text-right text-[#F2F0FA]">
+                    {confirmedOrder.city}, {confirmedOrder.shippingAddress}
+                  </dd>
+                </div>
                 <div className="flex justify-between">
                   <dt className="text-[#9B9BC2]">Шилжүүлсэн банк</dt>
                   <dd className="text-[#F2F0FA]">{confirmedOrder.senderBankName}</dd>
@@ -716,7 +959,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         {/* Drawer Footer */}
         {step !== 'receipt' && cart.length > 0 && (
           <div className="border-t border-[rgba(132,124,250,0.18)] bg-[#09081B] px-6 py-4">
-            {(activePromoConfigured || appliedPromoCode) && (
+            {step === 'bag' && (activePromoConfigured || appliedPromoCode) && (
               <div className="mb-3 border-b border-[rgba(132,124,250,0.12)] pb-3">
                 {totals.appliedPromoCode ? (
                   <div className="flex items-center justify-between rounded border border-emerald-500/30 bg-emerald-950/25 px-3 py-1.5 text-xs">
@@ -810,39 +1053,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 {siteContent.cartProceedBtn}
               </button>
             ) : (
-              <div className="mt-4 space-y-2">
-                {user ? (
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => void handleCheckoutSubmit(false)}
-                    className="w-full rounded-md bg-[#8E82FA] py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:bg-[#B8B0FF] disabled:opacity-50 cursor-pointer"
-                  >
-                    {submitting ? 'Firebase-д бүртгэж байна...' : 'Шилжүүлгийн захиалга илгээх'}
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => void handleCheckoutSubmit(false)}
-                      className="w-full rounded-md bg-[#8E82FA] py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:bg-[#B8B0FF] disabled:opacity-50 cursor-pointer"
-                    >
-                      {submitting
-                        ? 'Firebase-тай холбогдож байна...'
-                        : 'Google-ээр нэвтэрч Firebase-д илгээх'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => void handleCheckoutSubmit(true)}
-                      className="w-full rounded-md border border-[rgba(132,124,250,0.22)] py-2.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] disabled:opacity-50 cursor-pointer"
-                    >
-                      Түр захиалга үүсгэх (Google нэвтрэлгүй)
-                    </button>
-                  </>
-                )}
-              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleCheckoutSubmit()}
+                className="mt-4 w-full rounded-md bg-[#8E82FA] py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:bg-[#B8B0FF] disabled:opacity-50 cursor-pointer"
+              >
+                {submitting ? 'Захиалгыг бүртгэж байна...' : 'Шилжүүлгийн захиалга илгээх'}
+              </button>
             )}
           </div>
         )}

@@ -412,12 +412,13 @@ export function subscribeUserOrders(
 }
 
 export async function createBankTransferOrder(params: {
-  user: User;
+  user: User | null;
   cart: CartItem[];
   form: CheckoutFormInput;
   config: StoreConfig;
 }): Promise<Order> {
   const { user, cart, form, config } = params;
+  const actorUid = user && user.emailVerified ? user.uid : 'guest';
   const now = Date.now();
   const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
   const orderNumber = generateOrderNumber(now, suffix);
@@ -441,7 +442,7 @@ export async function createBankTransferOrder(params: {
 
   const firestorePayload: Record<string, unknown> = {
     orderNumber,
-    userId: user.uid,
+    userId: actorUid,
     customerName: truncateForBlueprint(form.customerName, BLUEPRINT_LIMITS.customerNameMax),
     customerEmail: truncateForBlueprint(form.customerEmail, BLUEPRINT_LIMITS.customerEmailMax),
     customerPhone: truncateForBlueprint(form.customerPhone, BLUEPRINT_LIMITS.customerPhoneMax),
@@ -484,7 +485,7 @@ export async function createBankTransferOrder(params: {
   return {
     id: orderId,
     orderNumber,
-    userId: user.uid,
+    userId: actorUid,
     customerName: String(firestorePayload.customerName),
     customerEmail: String(firestorePayload.customerEmail),
     customerPhone: String(firestorePayload.customerPhone),

@@ -232,10 +232,12 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         resource.data.userId == request.auth.uid || isAdmin()
       );
-      allow create: if isVerifiedUser()
-        && isValidId(orderId)
+      allow create: if isValidId(orderId)
         && isValidOrder(incoming())
-        && incoming().userId == request.auth.uid
+        && (
+          (isVerifiedUser() && incoming().userId == request.auth.uid) ||
+          (!isVerifiedUser() && incoming().userId == 'guest')
+        )
         && incoming().status == 'pending_verification'
         && (!('stockDeducted' in incoming()) || incoming().stockDeducted == false)
         && !('verifiedBy' in incoming())

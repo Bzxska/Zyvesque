@@ -1,6 +1,7 @@
 import React from 'react';
 import { Check, Landmark, ShieldAlert, ShieldCheck, ShoppingBag, Truck } from 'lucide-react';
 import type { SiteContent, StoreConfig } from '../types/store';
+import { hasVisibleText } from '../utils/storeLogic';
 import {
   ChromeChainStarMotif,
   ChromeSpikeStar,
@@ -9,7 +10,7 @@ import {
   ReticleCrest,
   WireframeEyeGlyph,
 } from './ChromeMotifs';
-import { EditableText, useVisualEditor } from './VisualTextEditor';
+import { EditableText } from './VisualTextEditor';
 
 interface LookbookSectionProps {
   siteContent: SiteContent;
@@ -20,7 +21,47 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
   siteContent,
   storeConfig,
 }) => {
-  const { isEditMode } = useVisualEditor();
+  const hasLookbookTitle =
+    hasVisibleText(siteContent.lookbookTitle) || hasVisibleText(siteContent.lookbookScript);
+  const hasStep2BankRows =
+    hasVisibleText(siteContent.guideStep2BankLabel) ||
+    hasVisibleText(siteContent.guideStep2AccountLabel) ||
+    hasVisibleText(siteContent.guideStep2HolderLabel);
+  const hasStep2MemoBox =
+    hasVisibleText(siteContent.guideStep2MemoTitle) ||
+    hasVisibleText(siteContent.guideStep2MemoExample) ||
+    hasVisibleText(siteContent.guideStep2MemoHint);
+  const hasStep2Footer =
+    hasVisibleText(siteContent.guideStep2FooterLeft) ||
+    hasVisibleText(siteContent.guideStep2FooterRight);
+  const hasStep2Card =
+    hasVisibleText(siteContent.guideStep2Badge) ||
+    hasStep2BankRows ||
+    hasStep2MemoBox ||
+    hasStep2Footer;
+
+  const hasStep1Card =
+    hasVisibleText(siteContent.guideStep1Badge) ||
+    hasVisibleText(siteContent.guideStep1CardTitle) ||
+    hasVisibleText(siteContent.guideStep1CardNote);
+  const hasStep3Card =
+    hasVisibleText(siteContent.guideStep3Badge) ||
+    hasVisibleText(siteContent.guideStep3Check1) ||
+    hasVisibleText(siteContent.guideStep3Check2) ||
+    hasVisibleText(siteContent.guideStep3CardNote);
+
+  const hasPolicyCard1 =
+    hasVisibleText(siteContent.returnPolicyEligibilityTitle) ||
+    hasVisibleText(siteContent.returnPolicyEligibilityBody);
+  const hasPolicyCard2 =
+    hasVisibleText(siteContent.returnPolicyNonReturnableTitle) ||
+    hasVisibleText(siteContent.returnPolicyNonReturnableBody);
+  const hasPolicyCard3 =
+    hasVisibleText(siteContent.returnPolicyContactTitle) ||
+    hasVisibleText(siteContent.returnPolicyContactBody);
+  const hasPolicyTitle = hasVisibleText(siteContent.noRefundPolicyTitle);
+  const hasReturnPolicySection =
+    hasPolicyTitle || hasPolicyCard1 || hasPolicyCard2 || hasPolicyCard3;
 
   return (
     <section
@@ -36,13 +77,15 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
               field="lookbookKicker"
               className="font-pixel text-[11px] tracking-[0.14em] text-[#C6C0FF]"
             />
-            <h2 className="font-display text-balance mt-3 text-3xl font-semibold text-[#F2F0FA]">
-              <EditableText field="lookbookTitle" />{' '}
-              <EditableText
-                field="lookbookScript"
-                className="font-display italic font-semibold text-[#EFE0F7]"
-              />
-            </h2>
+            {hasLookbookTitle && (
+              <h2 className="font-display text-balance mt-3 text-3xl font-semibold text-[#F2F0FA]">
+                <EditableText field="lookbookTitle" />{' '}
+                <EditableText
+                  field="lookbookScript"
+                  className="font-display italic font-semibold text-[#EFE0F7]"
+                />
+              </h2>
+            )}
             <EditableText
               as="p"
               field="lookbookIntro"
@@ -52,7 +95,7 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
             {/* Visual Sculptural Chrome Composition with Rural Delivery Notice */}
             <div className="reticle-frame cosmic-glass relative mt-7 flex min-h-[260px] flex-col items-center justify-between overflow-hidden rounded-md border border-[rgba(132,124,250,0.22)] bg-[radial-gradient(circle_at_50%_54%,rgba(88,72,242,0.24),rgba(7,6,22,0.88)_72%)] px-6 pt-4 pb-6">
               {/* Top notice */}
-              {(isEditMode || siteContent.lookbookRuralNotice.trim().length > 0) && (
+              {hasVisibleText(siteContent.lookbookRuralNotice) && (
                 <div className="relative z-10 flex w-full items-center justify-center gap-2 border-b border-[rgba(132,124,250,0.16)] pb-3">
                   <Truck className="h-3.5 w-3.5 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
                   <EditableText
@@ -145,197 +188,248 @@ export const LookbookSection: React.FC<LookbookSectionProps> = ({
           </div>
 
           {/* Right: Visual 3-Step Buying Flow Cards */}
-          <div className="grid grid-cols-12 gap-4 lg:col-span-7">
-            {/* Step 02 Featured Card: Bank Transfer + Name & Phone Memo */}
-            <div className="cosmic-glass col-span-12 flex flex-col justify-between rounded-md border border-[rgba(132,124,250,0.28)] p-6 sm:col-span-7">
-              <div className="flex items-center justify-between gap-2">
-                <EditableText
-                  field="guideStep2Badge"
-                  className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]"
-                />
-                <Landmark className="h-4 w-4 text-[#A9A0FF]" aria-hidden="true" />
-              </div>
+          {(hasStep2Card || hasStep1Card || hasStep3Card) && (
+            <div className="grid grid-cols-12 gap-4 lg:col-span-7">
+              {/* Step 02 Featured Card: Bank Transfer + Name & Phone Memo */}
+              {hasStep2Card && (
+                <div className="cosmic-glass col-span-12 flex flex-col justify-between rounded-md border border-[rgba(132,124,250,0.28)] p-6 sm:col-span-7">
+                  {hasVisibleText(siteContent.guideStep2Badge) && (
+                    <div className="flex items-center justify-between gap-2">
+                      <EditableText
+                        field="guideStep2Badge"
+                        className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]"
+                      />
+                      <Landmark className="h-4 w-4 text-[#A9A0FF]" aria-hidden="true" />
+                    </div>
+                  )}
 
-              <div className="my-5 space-y-3">
-                <div className="rounded border border-[rgba(132,124,250,0.22)] bg-[#060616]/90 p-3.5 text-xs">
-                  <div className="flex items-center justify-between text-[#9B9BC2]">
-                    <EditableText field="guideStep2BankLabel" />
-                    <span className="font-semibold text-[#F2F0FA]">{storeConfig.bankName}</span>
-                  </div>
-                  <div className="mt-2 flex items-center justify-between text-[#9B9BC2]">
-                    <EditableText field="guideStep2AccountLabel" />
-                    <span className="font-mono-data font-semibold text-[#A9A0FF]">
-                      {storeConfig.accountNumber}
-                    </span>
-                  </div>
-                  <div className="mt-2 flex items-center justify-between text-[#9B9BC2]">
-                    <EditableText field="guideStep2HolderLabel" />
-                    <span className="font-medium text-[#F2F0FA]">{storeConfig.accountHolder}</span>
-                  </div>
+                  {(hasStep2BankRows || hasStep2MemoBox) && (
+                    <div className="my-5 space-y-3">
+                      {hasStep2BankRows && (
+                        <div className="rounded border border-[rgba(132,124,250,0.22)] bg-[#060616]/90 p-3.5 text-xs">
+                          {hasVisibleText(siteContent.guideStep2BankLabel) && (
+                            <div className="flex items-center justify-between text-[#9B9BC2]">
+                              <EditableText field="guideStep2BankLabel" />
+                              <span className="font-semibold text-[#F2F0FA]">{storeConfig.bankName}</span>
+                            </div>
+                          )}
+                          {hasVisibleText(siteContent.guideStep2AccountLabel) && (
+                            <div className="mt-2 flex items-center justify-between text-[#9B9BC2]">
+                              <EditableText field="guideStep2AccountLabel" />
+                              <span className="font-mono-data font-semibold text-[#A9A0FF]">
+                                {storeConfig.accountNumber}
+                              </span>
+                            </div>
+                          )}
+                          {hasVisibleText(siteContent.guideStep2HolderLabel) && (
+                            <div className="mt-2 flex items-center justify-between text-[#9B9BC2]">
+                              <EditableText field="guideStep2HolderLabel" />
+                              <span className="font-medium text-[#F2F0FA]">{storeConfig.accountHolder}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {hasStep2MemoBox && (
+                        <div className="rounded border border-amber-400/35 bg-amber-500/10 p-3.5">
+                          <EditableText
+                            as="p"
+                            field="guideStep2MemoTitle"
+                            className="text-[10px] font-semibold uppercase tracking-wider text-amber-300"
+                          />
+                          {hasVisibleText(siteContent.guideStep2MemoExample) && (
+                            <div className="mt-2 flex items-center justify-between rounded border border-amber-400/25 bg-[#050512]/85 px-3 py-2">
+                              <EditableText
+                                field="guideStep2MemoExample"
+                                className="font-mono-data text-xs font-semibold text-[#F2F0FA]"
+                              />
+                            </div>
+                          )}
+                          <EditableText
+                            as="p"
+                            field="guideStep2MemoHint"
+                            className="mt-2 text-[11px] leading-relaxed text-amber-100/80"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {hasStep2Footer && (
+                    <div className="flex items-center justify-between border-t border-[rgba(132,124,250,0.18)] pt-3 text-xs">
+                      <EditableText field="guideStep2FooterLeft" className="font-medium text-[#F2F0FA]" />
+                      <EditableText
+                        field="guideStep2FooterRight"
+                        className="font-mono-data text-[#A9A0FF]"
+                      />
+                    </div>
+                  )}
                 </div>
+              )}
 
-                <div className="rounded border border-amber-400/35 bg-amber-500/10 p-3.5">
-                  <EditableText
-                    as="p"
-                    field="guideStep2MemoTitle"
-                    className="text-[10px] font-semibold uppercase tracking-wider text-amber-300"
-                  />
-                  <div className="mt-2 flex items-center justify-between rounded border border-amber-400/25 bg-[#050512]/85 px-3 py-2">
-                    <EditableText
-                      field="guideStep2MemoExample"
-                      className="font-mono-data text-xs font-semibold text-[#F2F0FA]"
-                    />
-                  </div>
-                  <EditableText
-                    as="p"
-                    field="guideStep2MemoHint"
-                    className="mt-2 text-[11px] leading-relaxed text-amber-100/80"
-                  />
+              {/* Step 01 & Step 03 Stacked Cards */}
+              {(hasStep1Card || hasStep3Card) && (
+                <div className="col-span-12 grid grid-rows-2 gap-4 sm:col-span-5">
+                  {/* Step 01: Pick Product & Size */}
+                  {hasStep1Card && (
+                    <div className="cosmic-panel flex flex-col justify-between rounded-md border border-[rgba(132,124,250,0.22)] p-5">
+                      {hasVisibleText(siteContent.guideStep1Badge) && (
+                        <div className="flex items-center justify-between">
+                          <EditableText
+                            field="guideStep1Badge"
+                            className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]"
+                          />
+                          <ShoppingBag className="h-4 w-4 text-[#A9A0FF]" aria-hidden="true" />
+                        </div>
+                      )}
+
+                      <div className="my-3">
+                        <EditableText
+                          as="p"
+                          field="guideStep1CardTitle"
+                          className="font-display text-base font-semibold text-[#F2F0FA]"
+                        />
+                        <div className="mt-2.5 flex items-center gap-1.5">
+                          {['S', 'M', 'L', 'XL'].map((size) => (
+                            <span
+                              key={size}
+                              className={`font-mono-data rounded border px-2.5 py-1 text-[11px] font-semibold ${
+                                size === 'L'
+                                  ? 'border-[#B8B0FF] bg-[#8E82FA] text-[#04030D]'
+                                  : 'border-[rgba(132,124,250,0.22)] bg-[#050512] text-[#9B9BC2]'
+                              }`}
+                            >
+                              {size}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <EditableText
+                        as="p"
+                        field="guideStep1CardNote"
+                        className="text-[11px] leading-relaxed text-[#A4A4C8]"
+                      />
+                    </div>
+                  )}
+
+                  {/* Step 03: Verify & Dispatch */}
+                  {hasStep3Card && (
+                    <div className="cosmic-panel flex flex-col justify-between rounded-md border border-[rgba(132,124,250,0.22)] p-5">
+                      {hasVisibleText(siteContent.guideStep3Badge) && (
+                        <div className="flex items-center justify-between">
+                          <EditableText
+                            field="guideStep3Badge"
+                            className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]"
+                          />
+                          <Truck className="h-4 w-4 text-[#A9A0FF]" aria-hidden="true" />
+                        </div>
+                      )}
+
+                      {(hasVisibleText(siteContent.guideStep3Check1) ||
+                        hasVisibleText(siteContent.guideStep3Check2)) && (
+                        <div className="my-3 space-y-2">
+                          {hasVisibleText(siteContent.guideStep3Check1) && (
+                            <div className="flex items-center gap-2 text-xs text-[#E2E0F5]">
+                              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
+                                <Check className="h-3 w-3" aria-hidden="true" />
+                              </span>
+                              <EditableText field="guideStep3Check1" />
+                            </div>
+                          )}
+                          {hasVisibleText(siteContent.guideStep3Check2) && (
+                            <div className="flex items-center gap-2 text-xs text-[#E2E0F5]">
+                              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#8E82FA]/20 text-[#C6C0FF]">
+                                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                              </span>
+                              <EditableText field="guideStep3Check2" />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <EditableText
+                        as="p"
+                        field="guideStep3CardNote"
+                        className="text-[11px] leading-relaxed text-[#A4A4C8]"
+                      />
+                    </div>
+                  )}
                 </div>
-              </div>
-
-              <div className="flex items-center justify-between border-t border-[rgba(132,124,250,0.18)] pt-3 text-xs">
-                <EditableText field="guideStep2FooterLeft" className="font-medium text-[#F2F0FA]" />
-                <EditableText
-                  field="guideStep2FooterRight"
-                  className="font-mono-data text-[#A9A0FF]"
-                />
-              </div>
+              )}
             </div>
-
-            {/* Step 01 & Step 03 Stacked Cards */}
-            <div className="col-span-12 grid grid-rows-2 gap-4 sm:col-span-5">
-              {/* Step 01: Pick Product & Size */}
-              <div className="cosmic-panel flex flex-col justify-between rounded-md border border-[rgba(132,124,250,0.22)] p-5">
-                <div className="flex items-center justify-between">
-                  <EditableText
-                    field="guideStep1Badge"
-                    className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]"
-                  />
-                  <ShoppingBag className="h-4 w-4 text-[#A9A0FF]" aria-hidden="true" />
-                </div>
-
-                <div className="my-3">
-                  <EditableText
-                    as="p"
-                    field="guideStep1CardTitle"
-                    className="font-display text-base font-semibold text-[#F2F0FA]"
-                  />
-                  <div className="mt-2.5 flex items-center gap-1.5">
-                    {['S', 'M', 'L', 'XL'].map((size) => (
-                      <span
-                        key={size}
-                        className={`font-mono-data rounded border px-2.5 py-1 text-[11px] font-semibold ${
-                          size === 'L'
-                            ? 'border-[#B8B0FF] bg-[#8E82FA] text-[#04030D]'
-                            : 'border-[rgba(132,124,250,0.22)] bg-[#050512] text-[#9B9BC2]'
-                        }`}
-                      >
-                        {size}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-
-                <EditableText
-                  as="p"
-                  field="guideStep1CardNote"
-                  className="text-[11px] leading-relaxed text-[#A4A4C8]"
-                />
-              </div>
-
-              {/* Step 03: Verify & Dispatch */}
-              <div className="cosmic-panel flex flex-col justify-between rounded-md border border-[rgba(132,124,250,0.22)] p-5">
-                <div className="flex items-center justify-between">
-                  <EditableText
-                    field="guideStep3Badge"
-                    className="font-pixel text-[10px] tracking-widest text-[#C6C0FF]"
-                  />
-                  <Truck className="h-4 w-4 text-[#A9A0FF]" aria-hidden="true" />
-                </div>
-
-                <div className="my-3 space-y-2">
-                  <div className="flex items-center gap-2 text-xs text-[#E2E0F5]">
-                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
-                      <Check className="h-3 w-3" aria-hidden="true" />
-                    </span>
-                    <EditableText field="guideStep3Check1" />
-                  </div>
-                  <div className="flex items-center gap-2 text-xs text-[#E2E0F5]">
-                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#8E82FA]/20 text-[#C6C0FF]">
-                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                    </span>
-                    <EditableText field="guideStep3Check2" />
-                  </div>
-                </div>
-
-                <EditableText
-                  as="p"
-                  field="guideStep3CardNote"
-                  className="text-[11px] leading-relaxed text-[#A4A4C8]"
-                />
-              </div>
-            </div>
-          </div>
+          )}
         </div>
 
         {/* Return Policy & Contact Section */}
-        <div
-          id="return-policy"
-          className="cosmic-panel mt-10 rounded-md border border-[rgba(132,124,250,0.24)] p-6"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(132,124,250,0.16)] pb-4">
-            <div className="flex items-center gap-2.5">
-              <ShieldAlert className="h-4 w-4 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
-              <EditableText
-                as="h3"
-                field="noRefundPolicyTitle"
-                className="font-display text-xl font-semibold text-[#F2F0FA]"
-              />
-            </div>
+        {hasReturnPolicySection && (
+          <div
+            id="return-policy"
+            className="cosmic-panel mt-10 rounded-md border border-[rgba(132,124,250,0.24)] p-6"
+          >
+            {hasPolicyTitle && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(132,124,250,0.16)] pb-4">
+                <div className="flex items-center gap-2.5">
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
+                  <EditableText
+                    as="h3"
+                    field="noRefundPolicyTitle"
+                    className="font-display text-xl font-semibold text-[#F2F0FA]"
+                  />
+                </div>
+              </div>
+            )}
+
+            {(hasPolicyCard1 || hasPolicyCard2 || hasPolicyCard3) && (
+              <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-3">
+                {hasPolicyCard1 && (
+                  <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
+                    <EditableText
+                      as="h4"
+                      field="returnPolicyEligibilityTitle"
+                      className="text-xs font-semibold text-[#EFE0F7]"
+                    />
+                    <EditableText
+                      as="p"
+                      field="returnPolicyEligibilityBody"
+                      className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]"
+                    />
+                  </div>
+                )}
+
+                {hasPolicyCard2 && (
+                  <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
+                    <EditableText
+                      as="h4"
+                      field="returnPolicyNonReturnableTitle"
+                      className="text-xs font-semibold text-[#EFE0F7]"
+                    />
+                    <EditableText
+                      as="p"
+                      field="returnPolicyNonReturnableBody"
+                      className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]"
+                    />
+                  </div>
+                )}
+
+                {hasPolicyCard3 && (
+                  <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
+                    <EditableText
+                      as="h4"
+                      field="returnPolicyContactTitle"
+                      className="text-xs font-semibold text-[#EFE0F7]"
+                    />
+                    <EditableText
+                      as="p"
+                      field="returnPolicyContactBody"
+                      className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-
-          <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-3">
-            <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
-              <EditableText
-                as="h4"
-                field="returnPolicyEligibilityTitle"
-                className="text-xs font-semibold text-[#EFE0F7]"
-              />
-              <EditableText
-                as="p"
-                field="returnPolicyEligibilityBody"
-                className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]"
-              />
-            </div>
-
-            <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
-              <EditableText
-                as="h4"
-                field="returnPolicyNonReturnableTitle"
-                className="text-xs font-semibold text-[#EFE0F7]"
-              />
-              <EditableText
-                as="p"
-                field="returnPolicyNonReturnableBody"
-                className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]"
-              />
-            </div>
-
-            <div className="rounded border border-[rgba(132,124,250,0.16)] bg-[#060616]/75 p-4">
-              <EditableText
-                as="h4"
-                field="returnPolicyContactTitle"
-                className="text-xs font-semibold text-[#EFE0F7]"
-              />
-              <EditableText
-                as="p"
-                field="returnPolicyContactBody"
-                className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#B4B4D8]"
-              />
-            </div>
-          </div>
-        </div>
+        )}
       </div>
     </section>
   );

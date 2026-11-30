@@ -5,10 +5,11 @@ import {
   formatCurrency,
   getCategoryLabel,
   getTotalProductStock,
+  hasVisibleText,
   isProductOutOfStock,
 } from '../utils/storeLogic';
 import { GarmentVisual } from './GarmentVisual';
-import { EditableText } from './VisualTextEditor';
+import { EditableText, useVisualEditor } from './VisualTextEditor';
 
 interface CollectionPageProps {
   products: Product[];
@@ -37,40 +38,77 @@ export const CollectionPage: React.FC<CollectionPageProps> = ({
   onQuickAdd,
   onBackHome,
 }) => {
+  const { isEditMode, selectField } = useVisualEditor();
+  const hasBackHome = hasVisibleText(siteContent.collectionBackHomeLabel);
+  const hasCountPrefix = hasVisibleText(siteContent.collectionCountPrefix);
+  const hasResultPrefix = hasVisibleText(siteContent.collectionResultPrefix);
+  const hasKicker = hasVisibleText(siteContent.collectionKicker);
+  const hasTitle =
+    hasVisibleText(siteContent.collectionTitle) || hasVisibleText(siteContent.collectionScript);
+  const hasAllCategoryTab = hasVisibleText(siteContent.collectionAllCategoryLabel);
+
   return (
     <section className="mx-auto max-w-[1280px] px-6 py-10 lg:py-14">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <button
-          type="button"
-          onClick={onBackHome}
-          className="inline-flex items-center gap-2 text-xs font-medium text-[#A4A4C8] hover:text-[#FFFFFF] transition-colors cursor-pointer"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          <EditableText field="collectionBackHomeLabel" />
-        </button>
-        <span className="font-mono-data text-xs text-[#A9A0FF]">
-          <EditableText field="collectionCountPrefix" /> {totalCatalogCount} ·{' '}
-          <EditableText field="collectionResultPrefix" />: {products.length}
-        </span>
-      </div>
+      {(hasBackHome || hasCountPrefix || hasResultPrefix) && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+          {hasBackHome ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                if (isEditMode) {
+                  e.preventDefault();
+                  selectField('collectionBackHomeLabel');
+                  return;
+                }
+                onBackHome();
+              }}
+              className="inline-flex items-center gap-2 text-xs font-medium text-[#A4A4C8] hover:text-[#FFFFFF] transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <EditableText field="collectionBackHomeLabel" />
+            </button>
+          ) : (
+            <span />
+          )}
+          {(hasCountPrefix || hasResultPrefix) && (
+            <span className="font-mono-data text-xs text-[#A9A0FF]">
+              {hasCountPrefix && (
+                <>
+                  <EditableText field="collectionCountPrefix" /> {totalCatalogCount}
+                </>
+              )}
+              {hasCountPrefix && hasResultPrefix && ' · '}
+              {hasResultPrefix && (
+                <>
+                  <EditableText field="collectionResultPrefix" />: {products.length}
+                </>
+              )}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-col justify-between gap-6 border-b border-[rgba(132,124,250,0.2)] pb-6 xl:flex-row xl:items-end">
         <div>
-          <div className="flex items-center gap-3">
-            <EditableText
-              as="p"
-              field="collectionKicker"
-              className="font-pixel text-[11px] tracking-[0.14em] text-[#A9A0FF]"
-            />
-            <div className="checker-strip h-2 w-12 opacity-65" aria-hidden="true" />
-          </div>
-          <h1 className="font-display mt-2 text-4xl font-semibold text-[#F2F0FA] sm:text-5xl">
-            <EditableText field="collectionTitle" />{' '}
-            <EditableText
-              field="collectionScript"
-              className="font-display italic font-semibold text-[#EFE0F7]"
-            />
-          </h1>
+          {hasKicker && (
+            <div className="flex items-center gap-3">
+              <EditableText
+                as="p"
+                field="collectionKicker"
+                className="font-pixel text-[11px] tracking-[0.14em] text-[#A9A0FF]"
+              />
+              <div className="checker-strip h-2 w-12 opacity-65" aria-hidden="true" />
+            </div>
+          )}
+          {hasTitle && (
+            <h1 className="font-display mt-2 text-4xl font-semibold text-[#F2F0FA] sm:text-5xl">
+              <EditableText field="collectionTitle" />{' '}
+              <EditableText
+                field="collectionScript"
+                className="font-display italic font-semibold text-[#EFE0F7]"
+              />
+            </h1>
+          )}
           <EditableText
             as="p"
             field="collectionSubtitle"
@@ -84,19 +122,28 @@ export const CollectionPage: React.FC<CollectionPageProps> = ({
             aria-label="Ангиллаар шүүх"
             className="cosmic-panel flex flex-wrap items-center gap-1 rounded-md border border-[rgba(132,124,250,0.22)] p-1 sm:flex-nowrap"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={selectedCategory === 'All'}
-              onClick={() => onSelectCategory('All')}
-              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedCategory === 'All'
-                  ? 'bg-[#8E82FA] text-[#04030D]'
-                  : 'text-[#A4A4C8] hover:text-[#FFFFFF]'
-              }`}
-            >
-              <EditableText field="collectionAllCategoryLabel" />
-            </button>
+            {hasAllCategoryTab && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selectedCategory === 'All'}
+                onClick={(e) => {
+                  if (isEditMode) {
+                    e.preventDefault();
+                    selectField('collectionAllCategoryLabel');
+                    return;
+                  }
+                  onSelectCategory('All');
+                }}
+                className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedCategory === 'All'
+                    ? 'bg-[#8E82FA] text-[#04030D]'
+                    : 'text-[#A4A4C8] hover:text-[#FFFFFF]'
+                }`}
+              >
+                <EditableText field="collectionAllCategoryLabel" />
+              </button>
+            )}
             {categories.map((cat) => {
               const active = selectedCategory === cat.id;
               return (
@@ -150,16 +197,23 @@ export const CollectionPage: React.FC<CollectionPageProps> = ({
             field="collectionEmptyHint"
             className="mt-1 text-sm text-[#A4A4C8]"
           />
-          <button
-            type="button"
-            onClick={() => {
-              onSelectCategory('All');
-              onSearchChange('');
-            }}
-            className="mt-5 rounded-md bg-[#8E82FA] px-4 py-2 text-xs font-semibold text-[#04030D] hover:bg-[#B8B0FF] cursor-pointer"
-          >
-            <EditableText field="collectionClearFilterBtn" />
-          </button>
+          {hasVisibleText(siteContent.collectionClearFilterBtn) && (
+            <button
+              type="button"
+              onClick={(e) => {
+                if (isEditMode) {
+                  e.preventDefault();
+                  selectField('collectionClearFilterBtn');
+                  return;
+                }
+                onSelectCategory('All');
+                onSearchChange('');
+              }}
+              className="mt-5 rounded-md bg-[#8E82FA] px-4 py-2 text-xs font-semibold text-[#04030D] hover:bg-[#B8B0FF] cursor-pointer"
+            >
+              <EditableText field="collectionClearFilterBtn" />
+            </button>
+          )}
         </div>
       ) : (
         <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
@@ -214,36 +268,60 @@ export const CollectionPage: React.FC<CollectionPageProps> = ({
                       <p className="font-mono-data text-base font-semibold text-[#F2F0FA]">
                         {formatCurrency(product.price)}
                       </p>
-                      <p className="text-[11px] text-[#9B9BC2]">
-                        {outOfStock ? (
-                          <EditableText field="productOutOfStockLabel" />
-                        ) : (
-                          <>
-                            {totalStock} <EditableText field="productStockLeftSuffix" />
-                          </>
-                        )}
-                      </p>
+                      {(outOfStock
+                        ? hasVisibleText(siteContent.productOutOfStockLabel)
+                        : hasVisibleText(siteContent.productStockLeftSuffix)) && (
+                        <p className="text-[11px] text-[#9B9BC2]">
+                          {outOfStock ? (
+                            <EditableText field="productOutOfStockLabel" />
+                          ) : (
+                            <>
+                              {totalStock} <EditableText field="productStockLeftSuffix" />
+                            </>
+                          )}
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onInspectProduct(product)}
-                        className="rounded border border-[rgba(132,124,250,0.24)] px-3 py-1.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <EditableText field="productDetailBtn" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={outOfStock}
-                        onClick={() => onQuickAdd(product)}
-                        className="rounded bg-[#8E82FA] px-3.5 py-1.5 text-xs font-semibold text-[#04030D] hover:bg-[#B8B0FF] disabled:cursor-not-allowed disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        {outOfStock ? (
-                          <EditableText field="productOutOfStockLabel" />
-                        ) : (
-                          <EditableText field="productAddBtn" />
-                        )}
-                      </button>
+                      {hasVisibleText(siteContent.productDetailBtn) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            if (isEditMode) {
+                              e.preventDefault();
+                              selectField('productDetailBtn');
+                              return;
+                            }
+                            onInspectProduct(product);
+                          }}
+                          className="rounded border border-[rgba(132,124,250,0.24)] px-3 py-1.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <EditableText field="productDetailBtn" />
+                        </button>
+                      )}
+                      {(outOfStock
+                        ? hasVisibleText(siteContent.productOutOfStockLabel)
+                        : hasVisibleText(siteContent.productAddBtn)) && (
+                        <button
+                          type="button"
+                          disabled={!isEditMode && outOfStock}
+                          onClick={(e) => {
+                            if (isEditMode) {
+                              e.preventDefault();
+                              selectField(outOfStock ? 'productOutOfStockLabel' : 'productAddBtn');
+                              return;
+                            }
+                            onQuickAdd(product);
+                          }}
+                          className="rounded bg-[#8E82FA] px-3.5 py-1.5 text-xs font-semibold text-[#04030D] hover:bg-[#B8B0FF] disabled:cursor-not-allowed disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {outOfStock ? (
+                            <EditableText field="productOutOfStockLabel" />
+                          ) : (
+                            <EditableText field="productAddBtn" />
+                          )}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

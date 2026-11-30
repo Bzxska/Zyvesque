@@ -78,6 +78,52 @@ export function mergeSiteContent(partial?: Partial<SiteContent> | null): SiteCon
   return merged;
 }
 
+export function hasVisibleText(value?: string | null): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+export type DeletedTextSnapshot =
+  | {
+      kind: 'field';
+      key: keyof SiteContent;
+      label: string;
+      text: string;
+      offset?: TextOffset;
+      style?: TextStyleOverride;
+    }
+  | {
+      kind: 'custom';
+      block: CustomTextBlock;
+    };
+
+export function createDeletedFieldSnapshot(params: {
+  key: keyof SiteContent;
+  label: string;
+  text: string;
+  offset?: TextOffset;
+  style?: TextStyleOverride;
+}): DeletedTextSnapshot | null {
+  if (!hasVisibleText(params.text)) return null;
+  return {
+    kind: 'field',
+    key: params.key,
+    label: params.label,
+    text: params.text,
+    ...(params.offset ? { offset: { ...params.offset } } : {}),
+    ...(params.style ? { style: { ...params.style } } : {}),
+  };
+}
+
+export function createDeletedCustomTextSnapshot(
+  block: CustomTextBlock
+): DeletedTextSnapshot | null {
+  if (!hasVisibleText(block.text)) return null;
+  return {
+    kind: 'custom',
+    block: { ...block },
+  };
+}
+
 export const BLUEPRINT_LIMITS = {
   customerNameMax: 100,
   customerEmailMax: 150,
@@ -331,8 +377,9 @@ export function validateCheckoutForm(
   else if (email.length > BLUEPRINT_LIMITS.customerEmailMax) errors.customerEmail = 'Имэйл 150 тэмдэгтээс хэтэрч болохгүй.';
 
   const phone = input.customerPhone.trim();
-  if (phone.length < 5) errors.customerPhone = 'Холбоо барих утасны дугаар оруулна уу (багадаа 5 орон).';
-  else if (phone.length > BLUEPRINT_LIMITS.customerPhoneMax) errors.customerPhone = 'Утас 40 тэмдэгтээс хэтэрч болохгүй.';
+  if (!/^\d{8}$/.test(phone)) {
+    errors.customerPhone = 'Утасны дугаар яг 8 оронтой байх ёстой (жишээ нь: 99112233).';
+  }
 
   const addr = input.shippingAddress.trim();
   if (addr.length < 5) errors.shippingAddress = 'Хүргэлтийн дэлгэрэнгүй хаяг оруулна уу.';
@@ -1861,8 +1908,58 @@ export function computeCustomerOrderHistory(
   };
 }
 
+export interface StructuredDeliveryAddress {
+  provinceCity: string;
+  districtSoum: string;
+  khorooBag: string;
+  building: string;
+  apartment: string;
+  extraNote?: string;
+}
 
+export interface DeliveryAddressErrors {
+  provinceCity?: string;
+  districtSoum?: string;
+  khorooBag?: string;
+  building?: string;
+  apartment?: string;
+}
 
+export function buildFormattedShippingAddress(parts: StructuredDeliveryAddress): string {
+  const segments = [
+    parts.districtSoum.trim(),
+    parts.khorooBag.trim(),
+    parts.building.trim() ? `Байр: ${parts.building.trim()}` : '',
+    parts.apartment.trim() ? `Тоот: ${parts.apartment.trim()}` : '',
+  ].filter(Boolean);
+  const core = segments.join(', ');
+  const extra = parts.extraNote?.trim();
+  const full = extra ? `${core} (${extra})` : core;
+  return truncateForBlueprint(full, BLUEPRINT_LIMITS.shippingAddressMax);
+}
 
-
-
+export function validateStructuredDeliveryAddress(parts: StructuredDeliveryAddress): {
+  valid: boolean;
+  errors: DeliveryAddressErrors;
+} {
+  const errors: DeliveryAddressErrors = {};
+  if (parts.provinceCity.trim().length < 2) {
+    errors.provinceCity = 'Хот эсвэл аймгаа сонгоно уу.';
+  }
+  if (!parts.districtSoum.trim()) {
+    errors.districtSoum = 'Дүүрэг эсвэл сумаа сонгоно уу.';
+  }
+  if (!parts.khorooBag.trim()) {
+    errors.khorooBag = 'Хороо эсвэл багаа сонгоно уу.';
+  }
+  if (!parts.building.trim()) {
+    errors.building = 'Байрны нэр эсвэл дугаараа оруулна уу.';
+  }
+  if (!parts.apartment.trim()) {
+    errors.apartment = 'Хаалганы тоотоо оруулна уу.';
+  }
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+  };
+}
