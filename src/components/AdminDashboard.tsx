@@ -53,7 +53,7 @@ import {
   CONTENT_GROUPS,
   type ContentGroup,
 } from '../data/siteContentLabels';
-import { BOOTSTRAPPED_ADMIN_EMAIL } from '../firebase';
+import { BOOTSTRAPPED_ADMIN_EMAILS } from '../firebase';
 import type {
   AdminUserRecord,
   GarmentType,
@@ -576,7 +576,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </h1>
             <p className={`mt-2 text-sm leading-relaxed ${t.textMuted}`}>
               Зөвхөн эзэмшигчийн{' '}
-              <span className={`font-mono-data ${t.accentText}`}>{BOOTSTRAPPED_ADMIN_EMAIL}</span>{' '}
+              <span className={`font-mono-data ${t.accentText}`}>
+                {BOOTSTRAPPED_ADMIN_EMAILS.join(', ')}
+              </span>{' '}
               бүртгэл болон зөвшөөрөгдсөн админууд нэвтэрнэ.
             </p>
 
@@ -5134,7 +5136,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <dl className="space-y-3 text-xs">
                   <div className={`flex items-center justify-between border-b pb-3 ${t.borderSoft}`}>
                     <dt className={t.textMuted}>Үндсэн эзэмшигчийн имэйл</dt>
-                    <dd className={`font-mono-data ${t.accentText}`}>{BOOTSTRAPPED_ADMIN_EMAIL}</dd>
+                    <dd className={`font-mono-data text-right ${t.accentText}`}>
+                      {BOOTSTRAPPED_ADMIN_EMAILS.join(', ')}
+                    </dd>
                   </div>
                   <div className={`flex items-center justify-between border-b pb-3 ${t.borderSoft}`}>
                     <dt className={t.textMuted}>Таны одоогийн Firebase UID</dt>
@@ -5174,7 +5178,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Итгэмжлэгдсэн админ UID-ууд (/admins)
                 </h2>
                 <p className={`text-xs ${t.textMuted}`}>
-                  Таны имэйл (<span className="font-mono-data">{BOOTSTRAPPED_ADMIN_EMAIL}</span>)
+                  Таны имэйлүүд (
+                  <span className="font-mono-data">{BOOTSTRAPPED_ADMIN_EMAILS.join(', ')}</span>)
                   үргэлж бүрэн эрхтэй байна. Хэрэв хүсвэл доорх хэсэгт баталгаажсан өөр Google UID
                   нэмнэ үү.
                 </p>
@@ -5237,7 +5242,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   {adminUsers.length === 0 && (
                     <li className={`py-4 text-xs ${t.textMuted}`}>
                       Нэмэлт итгэмжлэгдсэн админ бүртгэгдээгүй байна. Одоогоор зөвхөн{' '}
-                      {BOOTSTRAPPED_ADMIN_EMAIL} хандах эрхтэй.
+                      {BOOTSTRAPPED_ADMIN_EMAILS.join(', ')} хандах эрхтэй.
                     </li>
                   )}
                 </ul>

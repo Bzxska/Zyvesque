@@ -19,7 +19,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, BOOTSTRAPPED_ADMIN_EMAIL, db, googleProvider } from '../firebase';
+import { auth, BOOTSTRAPPED_ADMIN_EMAILS, db, googleProvider } from '../firebase';
 import {
   DEFAULT_SITE_CONTENT,
   DEFAULT_STORE_CONFIG,
@@ -115,7 +115,11 @@ export async function signOutUser(): Promise<void> {
 
 export async function checkIsAdmin(user: User | null): Promise<boolean> {
   if (!user || !user.emailVerified) return false;
-  if (user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+  const normalizedEmail = user.email?.toLowerCase();
+  if (
+    normalizedEmail &&
+    BOOTSTRAPPED_ADMIN_EMAILS.some((email) => email.toLowerCase() === normalizedEmail)
+  ) {
     return true;
   }
   const path = `admins/${user.uid}`;
