@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Ruler, Scale, ShoppingBag, Sparkles } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Minus, Plus, Ruler, Scale, ShoppingBag, Sparkles } from 'lucide-react';
 import type { Product, SiteContent, StoreCategory, StoreConfig } from '../types/store';
 import {
   formatCurrency,
@@ -25,7 +25,7 @@ interface SizingPageProps {
   weightKg: number;
   onChangeHeight: (h: number) => void;
   onChangeWeight: (w: number) => void;
-  onAddToBag: (product: Product, size: string) => void;
+  onAddToBag: (product: Product, size: string, quantity?: number) => void;
   onInspectProduct: (product: Product) => void;
   onBackHome: () => void;
   onOpenCollectionPage: () => void;
@@ -51,6 +51,7 @@ export const SizingPage: React.FC<SizingPageProps> = ({
     () => activeProducts[0]?.id ?? ''
   );
   const [chartTab, setChartTab] = useState<ChartTab>('tops');
+  const [quantity, setQuantity] = useState<number>(1);
 
   const selectedProduct = useMemo(
     () => activeProducts.find((p) => p.id === selectedProductId) ?? activeProducts[0] ?? null,
@@ -122,6 +123,12 @@ export const SizingPage: React.FC<SizingPageProps> = ({
     selectedProduct && !productMatch.outOfRange
       ? getSizeStock(selectedProduct, productMatch.recommendedSize)
       : 0;
+
+  useEffect(() => {
+    setQuantity(1);
+  }, [selectedProduct?.id, productMatch.recommendedSize]);
+
+  const safeQty = recommendedStock > 0 ? Math.min(Math.max(1, quantity), recommendedStock) : 1;
 
   const hasBackHome = hasVisibleText(siteContent.sizingBackHomeLabel);
   const hasSizingBadge = hasVisibleText(siteContent.sizingBadge);
@@ -438,51 +445,25 @@ export const SizingPage: React.FC<SizingPageProps> = ({
               </div>
             )}
 
-            {matchedTopRow && (
-              <div className="mt-4 grid grid-cols-3 gap-2 text-center text-[11px]">
-                <div className="rounded border border-[rgba(132,124,250,0.18)] bg-[#060616] px-2 py-2">
-                  <p className="text-[#9B9BC2]">Цээж</p>
-                  <p className="font-mono-data mt-0.5 font-semibold text-[#F2F0FA]">
-                    {matchedTopRow.chestCm} см
-                  </p>
+            {(matchedTopRow || matchedBottomRow) && (() => {
+              const matchedRow = matchedTopRow ?? matchedBottomRow!;
+              return (
+                <div className="mt-4 grid grid-cols-2 gap-2 text-center text-[11px]">
+                  <div className="rounded border border-[rgba(132,124,250,0.18)] bg-[#060616] px-2 py-2">
+                    <p className="text-[#9B9BC2]">Тохирох Өндөр</p>
+                    <p className="font-mono-data mt-0.5 font-semibold text-[#F2F0FA]">
+                      {matchedRow.heightRange}
+                    </p>
+                  </div>
+                  <div className="rounded border border-[rgba(132,124,250,0.18)] bg-[#060616] px-2 py-2">
+                    <p className="text-[#9B9BC2]">Тохирох Жин</p>
+                    <p className="font-mono-data mt-0.5 font-semibold text-[#F2F0FA]">
+                      {matchedRow.weightRange}
+                    </p>
+                  </div>
                 </div>
-                <div className="rounded border border-[rgba(132,124,250,0.18)] bg-[#060616] px-2 py-2">
-                  <p className="text-[#9B9BC2]">Мөр</p>
-                  <p className="font-mono-data mt-0.5 font-semibold text-[#F2F0FA]">
-                    {matchedTopRow.shoulderCm} см
-                  </p>
-                </div>
-                <div className="rounded border border-[rgba(132,124,250,0.18)] bg-[#060616] px-2 py-2">
-                  <p className="text-[#9B9BC2]">Урт</p>
-                  <p className="font-mono-data mt-0.5 font-semibold text-[#F2F0FA]">
-                    {matchedTopRow.lengthCm} см
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {matchedBottomRow && (
-              <div className="mt-4 grid grid-cols-3 gap-2 text-center text-[11px]">
-                <div className="rounded border border-[rgba(132,124,250,0.18)] bg-[#060616] px-2 py-2">
-                  <p className="text-[#9B9BC2]">Бүсэлхий</p>
-                  <p className="font-mono-data mt-0.5 font-semibold text-[#F2F0FA]">
-                    {matchedBottomRow.waistCm} см
-                  </p>
-                </div>
-                <div className="rounded border border-[rgba(132,124,250,0.18)] bg-[#060616] px-2 py-2">
-                  <p className="text-[#9B9BC2]">Урт</p>
-                  <p className="font-mono-data mt-0.5 font-semibold text-[#F2F0FA]">
-                    {matchedBottomRow.lengthCm} см
-                  </p>
-                </div>
-                <div className="rounded border border-[rgba(132,124,250,0.18)] bg-[#060616] px-2 py-2">
-                  <p className="text-[#9B9BC2]">Гуя</p>
-                  <p className="font-mono-data mt-0.5 font-semibold text-[#F2F0FA]">
-                    {matchedBottomRow.thighCm} см
-                  </p>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             <p className="mt-4 text-sm leading-relaxed text-[#F2F0FA]">
               {productMatch.fitSummary}
@@ -535,6 +516,39 @@ export const SizingPage: React.FC<SizingPageProps> = ({
               </>
         ) : selectedProduct ? (
           <>
+            {recommendedStock > 0 && (
+              <div className="flex items-center justify-between gap-3 rounded-md border border-[rgba(132,124,250,0.2)] bg-[#060616]/90 px-3 py-2">
+                <span className="text-xs font-medium text-[#F2F0FA]">
+                  Тоо ширхэг{' '}
+                  <span className="font-mono-data text-[11px] text-[#9B9BC2]">
+                    (бэлэн: {recommendedStock}ш)
+                  </span>
+                </span>
+                <div className="inline-flex items-center rounded border border-[rgba(132,124,250,0.24)] bg-[#050512]">
+                  <button
+                    type="button"
+                    disabled={safeQty <= 1}
+                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    aria-label="Тоо ширхэг хасах"
+                    className="px-2.5 py-1.5 text-[#C6C0FF] hover:bg-[#8E82FA]/15 hover:text-white disabled:cursor-not-allowed disabled:opacity-35 transition-colors cursor-pointer"
+                  >
+                    <Minus className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                  <span className="font-mono-data min-w-[28px] text-center text-xs font-semibold text-[#F2F0FA]">
+                    {safeQty}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeQty >= recommendedStock}
+                    onClick={() => setQuantity((q) => Math.min(recommendedStock, q + 1))}
+                    aria-label="Тоо ширхэг нэмэх"
+                    className="px-2.5 py-1.5 text-[#C6C0FF] hover:bg-[#8E82FA]/15 hover:text-white disabled:cursor-not-allowed disabled:opacity-35 transition-colors cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
             {(recommendedStock > 0
               ? hasVisibleText(siteContent.sizingAddSizeCtaSuffix)
               : hasVisibleText(siteContent.productOutOfStockLabel)) && (
@@ -549,7 +563,7 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                     );
                     return;
                   }
-                  onAddToBag(selectedProduct, productMatch.recommendedSize);
+                  onAddToBag(selectedProduct, productMatch.recommendedSize, safeQty);
                 }}
                 className="font-pixel inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[#8477F6] via-[#988CFF] to-[#C2BAFF] px-5 py-3 text-xs font-semibold tracking-wide text-[#04030D] hover:from-[#ACA2FF] hover:to-[#EDE9FF] disabled:cursor-not-allowed disabled:opacity-40 transition-all cursor-pointer"
               >
@@ -557,7 +571,9 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                 <span>
                   {recommendedStock > 0 ? (
                     <>
-                      {productMatch.recommendedSize} <EditableText field="sizingAddSizeCtaSuffix" />
+                      {productMatch.recommendedSize}
+                      {safeQty > 1 ? ` × ${safeQty}` : ''}{' '}
+                      <EditableText field="sizingAddSizeCtaSuffix" />
                     </>
                   ) : (
                     <>
@@ -691,10 +707,6 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                   <th className="px-4 py-3 font-medium">Хэмжээ</th>
                   <th className="px-4 py-3 font-medium">Тохирох Өндөр</th>
                   <th className="px-4 py-3 font-medium">Тохирох Жин</th>
-                  <th className="px-4 py-3 font-medium">Цээж (см)</th>
-                  <th className="px-4 py-3 font-medium">Мөр (см)</th>
-                  <th className="px-4 py-3 font-medium">Урт (см)</th>
-                  <th className="px-4 py-3 font-medium">Ханцуй (см)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[rgba(132,124,250,0.1)]">
@@ -725,10 +737,6 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                       </td>
                       <td className="font-mono-data px-4 py-3.5 text-[#F2F0FA]">{row.heightRange}</td>
                       <td className="font-mono-data px-4 py-3.5 text-[#F2F0FA]">{row.weightRange}</td>
-                      <td className="font-mono-data px-4 py-3.5 text-[#A9A0FF]">{row.chestCm} см</td>
-                      <td className="font-mono-data px-4 py-3.5 text-[#9B9BC2]">{row.shoulderCm} см</td>
-                      <td className="font-mono-data px-4 py-3.5 text-[#9B9BC2]">{row.lengthCm} см</td>
-                      <td className="font-mono-data px-4 py-3.5 text-[#9B9BC2]">{row.sleeveCm} см</td>
                     </tr>
                   );
                 })}
@@ -745,9 +753,6 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                   <th className="px-4 py-3 font-medium">Хэмжээ</th>
                   <th className="px-4 py-3 font-medium">Тохирох Өндөр</th>
                   <th className="px-4 py-3 font-medium">Тохирох Жин</th>
-                  <th className="px-4 py-3 font-medium">Бүсэлхий (см)</th>
-                  <th className="px-4 py-3 font-medium">Урт (см)</th>
-                  <th className="px-4 py-3 font-medium">Гуяны өргөн (см)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[rgba(132,124,250,0.1)]">
@@ -778,9 +783,6 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                       </td>
                       <td className="font-mono-data px-4 py-3.5 text-[#F2F0FA]">{row.heightRange}</td>
                       <td className="font-mono-data px-4 py-3.5 text-[#F2F0FA]">{row.weightRange}</td>
-                      <td className="font-mono-data px-4 py-3.5 text-[#A9A0FF]">{row.waistCm} см</td>
-                      <td className="font-mono-data px-4 py-3.5 text-[#9B9BC2]">{row.lengthCm} см</td>
-                      <td className="font-mono-data px-4 py-3.5 text-[#9B9BC2]">{row.thighCm} см</td>
                     </tr>
                   );
                 })}

@@ -8,11 +8,13 @@ import {
   BarChart3,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Database,
   Download,
   Edit3,
   Eraser,
+  Flame,
   Grid3X3,
   ImagePlus,
   KeyRound,
@@ -75,6 +77,7 @@ import {
   type DeletedTextSnapshot,
   buildDefaultCustomSizeChartForProduct,
   computeCustomerOrderHistory,
+  computeDropCountdown,
   computePeriodComparison,
   computeRevenueTrendSeries,
   computeSizeDemandStats,
@@ -82,6 +85,7 @@ import {
   computeTopProducts,
   computeTotalStockFromSizes,
   createDeletedFieldSnapshot,
+  datetimeLocalInputToIso,
   filterOrders,
   formatCurrency,
   generateCategoryId,
@@ -91,6 +95,8 @@ import {
   getTotalProductStock,
   hasLowStockWarning,
   hasVisibleText,
+  isDropBannerActive,
+  isoToDatetimeLocalInput,
   mergeSiteContent,
   ordersToCsv,
   resolveStoreCategories,
@@ -339,6 +345,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setCategoriesForm(resolveStoreCategories(storeConfig));
     setBankForm(storeConfig);
   }, [storeConfig]);
+
+  const [countdownPreviewNow, setCountdownPreviewNow] = useState<number>(() => Date.now());
+  const dropBannerEnabledForm = isDropBannerActive(contentForm);
+
+  useEffect(() => {
+    if (activeTab !== 'content' || !contentForm.dropBannerTargetIso.trim()) return;
+    setCountdownPreviewNow(Date.now());
+    const id = window.setInterval(() => {
+      setCountdownPreviewNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [activeTab, contentForm.dropBannerTargetIso]);
 
   // Admin Access Form state
   const [newAdminUid, setNewAdminUid] = useState('');
@@ -1078,6 +1096,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } finally {
       setBusyAction(false);
     }
+  };
+
+  const handlePersistDropBanner = async (
+    nextContent: SiteContent,
+    toastMsg = 'Тоолуурын баннерын тохиргоо хадгалагдлаа.'
+  ) => {
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onUpdateStoreConfig({
+        ...storeConfig,
+        siteContent: nextContent,
+      });
+      showToast(toastMsg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Тоолуурын баннер хадгалахад алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const applyDropPresetHours = (hours: number) => {
+    const targetIso = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+    setContentForm((prev) => ({
+      ...prev,
+      dropBannerTargetIso: targetIso,
+    }));
   };
 
   const handleSaveBankConfig = async (e: React.FormEvent) => {
@@ -3332,11 +3377,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <thead>
                                   <tr className={`border-b ${t.borderSoft} ${t.textMuted}`}>
                                     <th className="py-1.5 pr-2">Размер</th>
-                                    <th className="py-1.5 pr-2">Өндөр</th>
-                                    <th className="py-1.5 pr-2">Жин</th>
-                                    <th className="py-1.5 pr-2">Бэлхүүс (см)</th>
-                                    <th className="py-1.5 pr-2">Урт (см)</th>
-                                    <th className="py-1.5">Гуя (см)</th>
+                                    <th className="py-1.5 pr-2">Өндөр (см)</th>
+                                    <th className="py-1.5">Жин (кг)</th>
                                   </tr>
                                 </thead>
                                 <tbody className={`divide-y ${t.divide}`}>
@@ -3367,10 +3409,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                                 : d
                                             )
                                           }
-                                          className={`w-28 rounded border px-2 py-1 text-xs ${t.input}`}
+                                          className={`w-full max-w-[160px] rounded border px-2 py-1 text-xs ${t.input}`}
                                         />
                                       </td>
-                                      <td className="py-1.5 pr-2">
+                                      <td className="py-1.5">
                                         <input
                                           type="text"
                                           value={row.weightRange}
@@ -3392,82 +3434,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                                 : d
                                             )
                                           }
-                                          className={`w-24 rounded border px-2 py-1 text-xs ${t.input}`}
-                                        />
-                                      </td>
-                                      <td className="py-1.5 pr-2">
-                                        <input
-                                          type="number"
-                                          value={row.waistCm}
-                                          onChange={(e) =>
-                                            setProductDraft((d) =>
-                                              d.customSizeChart
-                                                ? {
-                                                    ...d,
-                                                    customSizeChart: {
-                                                      ...d.customSizeChart,
-                                                      bottoms: (d.customSizeChart.bottoms ?? []).map(
-                                                        (r, i) =>
-                                                          i === idx
-                                                            ? { ...r, waistCm: Number(e.target.value) || 0 }
-                                                            : r
-                                                      ),
-                                                    },
-                                                  }
-                                                : d
-                                            )
-                                          }
-                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
-                                        />
-                                      </td>
-                                      <td className="py-1.5 pr-2">
-                                        <input
-                                          type="number"
-                                          value={row.lengthCm}
-                                          onChange={(e) =>
-                                            setProductDraft((d) =>
-                                              d.customSizeChart
-                                                ? {
-                                                    ...d,
-                                                    customSizeChart: {
-                                                      ...d.customSizeChart,
-                                                      bottoms: (d.customSizeChart.bottoms ?? []).map(
-                                                        (r, i) =>
-                                                          i === idx
-                                                            ? { ...r, lengthCm: Number(e.target.value) || 0 }
-                                                            : r
-                                                      ),
-                                                    },
-                                                  }
-                                                : d
-                                            )
-                                          }
-                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
-                                        />
-                                      </td>
-                                      <td className="py-1.5">
-                                        <input
-                                          type="number"
-                                          value={row.thighCm}
-                                          onChange={(e) =>
-                                            setProductDraft((d) =>
-                                              d.customSizeChart
-                                                ? {
-                                                    ...d,
-                                                    customSizeChart: {
-                                                      ...d.customSizeChart,
-                                                      bottoms: (d.customSizeChart.bottoms ?? []).map(
-                                                        (r, i) =>
-                                                          i === idx
-                                                            ? { ...r, thighCm: Number(e.target.value) || 0 }
-                                                            : r
-                                                      ),
-                                                    },
-                                                  }
-                                                : d
-                                            )
-                                          }
-                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                          className={`w-full max-w-[140px] rounded border px-2 py-1 text-xs ${t.input}`}
                                         />
                                       </td>
                                     </tr>
@@ -3481,12 +3448,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <thead>
                                   <tr className={`border-b ${t.borderSoft} ${t.textMuted}`}>
                                     <th className="py-1.5 pr-2">Размер</th>
-                                    <th className="py-1.5 pr-2">Өндөр</th>
-                                    <th className="py-1.5 pr-2">Жин</th>
-                                    <th className="py-1.5 pr-2">Цээж (см)</th>
-                                    <th className="py-1.5 pr-2">Мөр (см)</th>
-                                    <th className="py-1.5 pr-2">Урт (см)</th>
-                                    <th className="py-1.5">Ханцуй (см)</th>
+                                    <th className="py-1.5 pr-2">Өндөр (см)</th>
+                                    <th className="py-1.5">Жин (кг)</th>
                                   </tr>
                                 </thead>
                                 <tbody className={`divide-y ${t.divide}`}>
@@ -3517,10 +3480,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                                 : d
                                             )
                                           }
-                                          className={`w-28 rounded border px-2 py-1 text-xs ${t.input}`}
+                                          className={`w-full max-w-[160px] rounded border px-2 py-1 text-xs ${t.input}`}
                                         />
                                       </td>
-                                      <td className="py-1.5 pr-2">
+                                      <td className="py-1.5">
                                         <input
                                           type="text"
                                           value={row.weightRange}
@@ -3542,107 +3505,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                                 : d
                                             )
                                           }
-                                          className={`w-24 rounded border px-2 py-1 text-xs ${t.input}`}
-                                        />
-                                      </td>
-                                      <td className="py-1.5 pr-2">
-                                        <input
-                                          type="number"
-                                          value={row.chestCm}
-                                          onChange={(e) =>
-                                            setProductDraft((d) =>
-                                              d.customSizeChart
-                                                ? {
-                                                    ...d,
-                                                    customSizeChart: {
-                                                      ...d.customSizeChart,
-                                                      tops: (d.customSizeChart.tops ?? []).map(
-                                                        (r, i) =>
-                                                          i === idx
-                                                            ? { ...r, chestCm: Number(e.target.value) || 0 }
-                                                            : r
-                                                      ),
-                                                    },
-                                                  }
-                                                : d
-                                            )
-                                          }
-                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
-                                        />
-                                      </td>
-                                      <td className="py-1.5 pr-2">
-                                        <input
-                                          type="number"
-                                          value={row.shoulderCm}
-                                          onChange={(e) =>
-                                            setProductDraft((d) =>
-                                              d.customSizeChart
-                                                ? {
-                                                    ...d,
-                                                    customSizeChart: {
-                                                      ...d.customSizeChart,
-                                                      tops: (d.customSizeChart.tops ?? []).map(
-                                                        (r, i) =>
-                                                          i === idx
-                                                            ? { ...r, shoulderCm: Number(e.target.value) || 0 }
-                                                            : r
-                                                      ),
-                                                    },
-                                                  }
-                                                : d
-                                            )
-                                          }
-                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
-                                        />
-                                      </td>
-                                      <td className="py-1.5 pr-2">
-                                        <input
-                                          type="number"
-                                          value={row.lengthCm}
-                                          onChange={(e) =>
-                                            setProductDraft((d) =>
-                                              d.customSizeChart
-                                                ? {
-                                                    ...d,
-                                                    customSizeChart: {
-                                                      ...d.customSizeChart,
-                                                      tops: (d.customSizeChart.tops ?? []).map(
-                                                        (r, i) =>
-                                                          i === idx
-                                                            ? { ...r, lengthCm: Number(e.target.value) || 0 }
-                                                            : r
-                                                      ),
-                                                    },
-                                                  }
-                                                : d
-                                            )
-                                          }
-                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
-                                        />
-                                      </td>
-                                      <td className="py-1.5">
-                                        <input
-                                          type="number"
-                                          value={row.sleeveCm}
-                                          onChange={(e) =>
-                                            setProductDraft((d) =>
-                                              d.customSizeChart
-                                                ? {
-                                                    ...d,
-                                                    customSizeChart: {
-                                                      ...d.customSizeChart,
-                                                      tops: (d.customSizeChart.tops ?? []).map(
-                                                        (r, i) =>
-                                                          i === idx
-                                                            ? { ...r, sleeveCm: Number(e.target.value) || 0 }
-                                                            : r
-                                                      ),
-                                                    },
-                                                  }
-                                                : d
-                                            )
-                                          }
-                                          className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                          className={`w-full max-w-[140px] rounded border px-2 py-1 text-xs ${t.input}`}
                                         />
                                       </td>
                                     </tr>
@@ -4203,6 +4066,260 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
+              {(contentGroup === 'all' || contentGroup === 'nav' || contentGroup === 'hero') && (() => {
+                const previewCountdown = computeDropCountdown(
+                  contentForm.dropBannerTargetIso,
+                  countdownPreviewNow
+                );
+                const pad2 = (n: number) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
+                return (
+                  <div className={`space-y-4 rounded-xl border p-5 ${t.card}`}>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#8E82FA]/35 bg-[#5848F2]/15 text-[#A9A0FF]">
+                          <Clock className="h-4 w-4" aria-hidden="true" />
+                        </div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                              Хязгаарлагдмал нээлт / Хямдралын тоолуур (Drop Countdown)
+                            </h3>
+                            <span
+                              className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                                dropBannerEnabledForm
+                                  ? 'border border-emerald-400/35 bg-emerald-500/15 text-emerald-400'
+                                  : `border ${t.borderSoft} ${t.textMuted}`
+                              }`}
+                            >
+                              {dropBannerEnabledForm ? 'Идэвхтэй' : 'Унтраалттай'}
+                            </span>
+                          </div>
+                          <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                            Шинэ цувралын нээлт эсвэл богино хугацааны хямдралын тоолуурын баннерыг дэлгүүрийн дээд хэсэгт асааж, унтраана уу.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={dropBannerEnabledForm}
+                          disabled={busyAction}
+                          onClick={() => {
+                            const nextEnabled = !dropBannerEnabledForm;
+                            const nextTargetIso =
+                              nextEnabled && !contentForm.dropBannerTargetIso.trim()
+                                ? new Date(Date.now() + 24 * 3600 * 1000).toISOString()
+                                : contentForm.dropBannerTargetIso;
+                            const nextContent: SiteContent = {
+                              ...contentForm,
+                              dropBannerEnabled: nextEnabled ? 'true' : 'false',
+                              dropBannerTargetIso: nextTargetIso,
+                            };
+                            setContentForm(nextContent);
+                            void handlePersistDropBanner(
+                              nextContent,
+                              nextEnabled
+                                ? 'Тоолуурын баннер асаалаа — дэлгүүрт шууд харагдаж байна.'
+                                : 'Тоолуурын баннер унтраалаа.'
+                            );
+                          }}
+                          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                            dropBannerEnabledForm
+                              ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                              : `${t.btnSecondary}`
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-2 w-2 rounded-full ${
+                              dropBannerEnabledForm ? 'bg-emerald-400' : 'bg-slate-500'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span>{dropBannerEnabledForm ? 'Унтраах' : 'Асаах'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => void handlePersistDropBanner(contentForm)}
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer ${t.btnPrimary}`}
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Хадгалах</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="drop-banner-target"
+                          className={`block text-[11px] font-medium ${t.textMuted}`}
+                        >
+                          Дуусах / Нээгдэх огноо ба цаг
+                        </label>
+                        <input
+                          id="drop-banner-target"
+                          type="datetime-local"
+                          value={isoToDatetimeLocalInput(contentForm.dropBannerTargetIso)}
+                          onChange={(e) =>
+                            setContentForm((prev) => ({
+                              ...prev,
+                              dropBannerTargetIso: datetimeLocalInputToIso(e.target.value),
+                            }))
+                          }
+                          className={`font-mono-data mt-1 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                        />
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              [6, '+6 цаг'],
+                              [24, '+24 цаг'],
+                              [72, '+3 өдөр'],
+                              [168, '+7 өдөр'],
+                            ] as const
+                          ).map(([hrs, label]) => (
+                            <button
+                              key={hrs}
+                              type="button"
+                              onClick={() => applyDropPresetHours(hrs)}
+                              className={`rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="drop-banner-badge"
+                          className={`block text-[11px] font-medium ${t.textMuted}`}
+                        >
+                          Шошго (ж.нь: ХЯЗГААРЛАГДМАЛ НЭЭЛТ / FLASH SALE)
+                        </label>
+                        <input
+                          id="drop-banner-badge"
+                          type="text"
+                          maxLength={60}
+                          value={contentForm.dropBannerBadge}
+                          onChange={(e) =>
+                            setContentForm((prev) => ({
+                              ...prev,
+                              dropBannerBadge: e.target.value,
+                            }))
+                          }
+                          className={`mt-1 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="drop-banner-title"
+                          className={`block text-[11px] font-medium ${t.textMuted}`}
+                        >
+                          Баннерын үндсэн гарчиг
+                        </label>
+                        <input
+                          id="drop-banner-title"
+                          type="text"
+                          maxLength={160}
+                          value={contentForm.dropBannerTitle}
+                          onChange={(e) =>
+                            setContentForm((prev) => ({
+                              ...prev,
+                              dropBannerTitle: e.target.value,
+                            }))
+                          }
+                          className={`mt-1 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="drop-banner-cta"
+                          className={`block text-[11px] font-medium ${t.textMuted}`}
+                        >
+                          Товчны текст (хоосон орхивол нуугдана)
+                        </label>
+                        <input
+                          id="drop-banner-cta"
+                          type="text"
+                          maxLength={60}
+                          value={contentForm.dropBannerCtaLabel}
+                          onChange={(e) =>
+                            setContentForm((prev) => ({
+                              ...prev,
+                              dropBannerCtaLabel: e.target.value,
+                            }))
+                          }
+                          className={`mt-1 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label
+                          htmlFor="drop-banner-expired"
+                          className={`block text-[11px] font-medium ${t.textMuted}`}
+                        >
+                          Хугацаа дуусахад харагдах мессеж
+                        </label>
+                        <input
+                          id="drop-banner-expired"
+                          type="text"
+                          maxLength={180}
+                          value={contentForm.dropBannerExpiredText}
+                          onChange={(e) =>
+                            setContentForm((prev) => ({
+                              ...prev,
+                              dropBannerExpiredText: e.target.value,
+                            }))
+                          }
+                          className={`mt-1 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Live Preview Strip */}
+                    <div className="rounded-lg border border-[rgba(148,140,255,0.34)] bg-gradient-to-r from-[#090720] via-[#171244] to-[#090720] px-4 py-2.5 text-xs text-[#F2F0FA]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] uppercase tracking-wider text-[#9B9BC2]">
+                            Урьдчилсан харагдац:
+                          </span>
+                          {contentForm.dropBannerBadge.trim() && (
+                            <span className="inline-flex items-center gap-1 rounded border border-[#A9A0FF]/45 bg-[#5848F2]/28 px-2 py-0.5 text-[10px] font-semibold text-[#EFE0F7]">
+                              <Flame className="h-3 w-3 text-[#C2BAFF]" aria-hidden="true" />
+                              {contentForm.dropBannerBadge.trim()}
+                            </span>
+                          )}
+                          <span className="font-medium text-[#ECE9FF]">
+                            {previewCountdown.valid && previewCountdown.expired
+                              ? contentForm.dropBannerExpiredText.trim() ||
+                                contentForm.dropBannerTitle.trim()
+                              : contentForm.dropBannerTitle.trim()}
+                          </span>
+                        </div>
+                        {previewCountdown.valid && !previewCountdown.expired ? (
+                          <span className="font-mono-data tabular-nums font-semibold text-[#C2BAFF]">
+                            {pad2(previewCountdown.days)}ө : {pad2(previewCountdown.hours)}ц :{' '}
+                            {pad2(previewCountdown.minutes)}м : {pad2(previewCountdown.seconds)}с
+                          </span>
+                        ) : previewCountdown.valid && previewCountdown.expired ? (
+                          <span className="text-[11px] font-semibold text-emerald-300">
+                            Хугацаа дууссан (нээгдсэн төлөв)
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-[#9B9BC2]">Огноо сонгоогүй байна</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {(contentGroup === 'all' || contentGroup === 'nav') && (
                 <div className={`space-y-4 rounded-xl border p-5 ${t.card}`}>
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4389,7 +4506,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         Хэмжээний хүснэгтийн тоон үзүүлэлт засах
                       </h3>
                       <p className={`mt-0.5 text-xs ${t.textMuted}`}>
-                        «Хэмжээ» хуудсанд харагдах цээж, мөр, урт, бэлхүүсний хэмжээнүүдийг эндээс засаад дээрх Хадгалах товчийг дарна уу.
+                        «Хэмжээ» хуудсанд харагдах өндөр болон жингийн хязгаарыг эндээс засаад дээрх Хадгалах товчийг дарна уу.
                       </p>
                     </div>
                     <button
@@ -4487,11 +4604,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <thead>
                           <tr className={`border-b ${t.borderSoft} ${t.textMuted}`}>
                             <th className="py-2 pr-2">Размер</th>
-                            <th className="py-2 pr-2">Өндөр</th>
-                            <th className="py-2 pr-2">Жин</th>
-                            <th className="py-2 pr-2">Бэлхүүс (см)</th>
-                            <th className="py-2 pr-2">Урт (см)</th>
-                            <th className="py-2">Гуя (см)</th>
+                            <th className="py-2 pr-2">Өндөр (см)</th>
+                            <th className="py-2">Жин (кг)</th>
                           </tr>
                         </thead>
                         <tbody className={`divide-y ${t.divide}`}>
@@ -4510,10 +4624,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       ),
                                     }))
                                   }
-                                  className={`w-28 rounded border px-2 py-1 text-xs ${t.input}`}
+                                  className={`w-full max-w-[180px] rounded border px-2 py-1 text-xs ${t.input}`}
                                 />
                               </td>
-                              <td className="py-2 pr-2">
+                              <td className="py-2">
                                 <input
                                   type="text"
                                   value={row.weightRange}
@@ -4525,52 +4639,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       ),
                                     }))
                                   }
-                                  className={`w-24 rounded border px-2 py-1 text-xs ${t.input}`}
-                                />
-                              </td>
-                              <td className="py-2 pr-2">
-                                <input
-                                  type="number"
-                                  value={row.waistCm}
-                                  onChange={(e) =>
-                                    setSizeChartsForm((prev) => ({
-                                      ...prev,
-                                      bottoms: prev.bottoms.map((r, i) =>
-                                        i === idx ? { ...r, waistCm: Number(e.target.value) || 0 } : r
-                                      ),
-                                    }))
-                                  }
-                                  className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
-                                />
-                              </td>
-                              <td className="py-2 pr-2">
-                                <input
-                                  type="number"
-                                  value={row.lengthCm}
-                                  onChange={(e) =>
-                                    setSizeChartsForm((prev) => ({
-                                      ...prev,
-                                      bottoms: prev.bottoms.map((r, i) =>
-                                        i === idx ? { ...r, lengthCm: Number(e.target.value) || 0 } : r
-                                      ),
-                                    }))
-                                  }
-                                  className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
-                                />
-                              </td>
-                              <td className="py-2">
-                                <input
-                                  type="number"
-                                  value={row.thighCm}
-                                  onChange={(e) =>
-                                    setSizeChartsForm((prev) => ({
-                                      ...prev,
-                                      bottoms: prev.bottoms.map((r, i) =>
-                                        i === idx ? { ...r, thighCm: Number(e.target.value) || 0 } : r
-                                      ),
-                                    }))
-                                  }
-                                  className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                  className={`w-full max-w-[160px] rounded border px-2 py-1 text-xs ${t.input}`}
                                 />
                               </td>
                             </tr>
@@ -4588,12 +4657,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <thead>
                               <tr className={`border-b ${t.borderSoft} ${t.textMuted}`}>
                                 <th className="py-2 pr-2">Размер</th>
-                                <th className="py-2 pr-2">Өндөр</th>
-                                <th className="py-2 pr-2">Жин</th>
-                                <th className="py-2 pr-2">Цээж (см)</th>
-                                <th className="py-2 pr-2">Мөр (см)</th>
-                                <th className="py-2 pr-2">Урт (см)</th>
-                                <th className="py-2">Ханцуй (см)</th>
+                                <th className="py-2 pr-2">Өндөр (см)</th>
+                                <th className="py-2">Жин (кг)</th>
                               </tr>
                             </thead>
                             <tbody className={`divide-y ${t.divide}`}>
@@ -4614,10 +4679,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                           ),
                                         }))
                                       }
-                                      className={`w-28 rounded border px-2 py-1 text-xs ${t.input}`}
+                                      className={`w-full max-w-[180px] rounded border px-2 py-1 text-xs ${t.input}`}
                                     />
                                   </td>
-                                  <td className="py-2 pr-2">
+                                  <td className="py-2">
                                     <input
                                       type="text"
                                       value={row.weightRange}
@@ -4629,75 +4694,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                           ),
                                         }))
                                       }
-                                      className={`w-24 rounded border px-2 py-1 text-xs ${t.input}`}
-                                    />
-                                  </td>
-                                  <td className="py-2 pr-2">
-                                    <input
-                                      type="number"
-                                      value={row.chestCm}
-                                      onChange={(e) =>
-                                        setSizeChartsForm((prev) => ({
-                                          ...prev,
-                                          [chartKey]: prev[chartKey].map((r, i) =>
-                                            i === idx
-                                              ? { ...r, chestCm: Number(e.target.value) || 0 }
-                                              : r
-                                          ),
-                                        }))
-                                      }
-                                      className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
-                                    />
-                                  </td>
-                                  <td className="py-2 pr-2">
-                                    <input
-                                      type="number"
-                                      value={row.shoulderCm}
-                                      onChange={(e) =>
-                                        setSizeChartsForm((prev) => ({
-                                          ...prev,
-                                          [chartKey]: prev[chartKey].map((r, i) =>
-                                            i === idx
-                                              ? { ...r, shoulderCm: Number(e.target.value) || 0 }
-                                              : r
-                                          ),
-                                        }))
-                                      }
-                                      className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
-                                    />
-                                  </td>
-                                  <td className="py-2 pr-2">
-                                    <input
-                                      type="number"
-                                      value={row.lengthCm}
-                                      onChange={(e) =>
-                                        setSizeChartsForm((prev) => ({
-                                          ...prev,
-                                          [chartKey]: prev[chartKey].map((r, i) =>
-                                            i === idx
-                                              ? { ...r, lengthCm: Number(e.target.value) || 0 }
-                                              : r
-                                          ),
-                                        }))
-                                      }
-                                      className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
-                                    />
-                                  </td>
-                                  <td className="py-2">
-                                    <input
-                                      type="number"
-                                      value={row.sleeveCm}
-                                      onChange={(e) =>
-                                        setSizeChartsForm((prev) => ({
-                                          ...prev,
-                                          [chartKey]: prev[chartKey].map((r, i) =>
-                                            i === idx
-                                              ? { ...r, sleeveCm: Number(e.target.value) || 0 }
-                                              : r
-                                          ),
-                                        }))
-                                      }
-                                      className={`font-mono-data w-16 rounded border px-2 py-1 text-xs ${t.input}`}
+                                      className={`w-full max-w-[160px] rounded border px-2 py-1 text-xs ${t.input}`}
                                     />
                                   </td>
                                 </tr>

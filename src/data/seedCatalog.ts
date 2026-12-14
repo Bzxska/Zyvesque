@@ -224,6 +224,13 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
   statusVerifiedLabel: 'Баталгаажсан',
   statusShippedLabel: 'Илгээгдсэн',
   statusCancelledLabel: 'Цуцлагдсан',
+
+  dropBannerEnabled: 'false',
+  dropBannerBadge: 'ХЯЗГААРЛАГДМАЛ НЭЭЛТ',
+  dropBannerTitle: 'Дараагийн цуврал нээгдэхэд үлдсэн хугацаа',
+  dropBannerTargetIso: '',
+  dropBannerCtaLabel: 'Цуглуулга үзэх',
+  dropBannerExpiredText: 'Шинэ цуврал нээгдлээ — одоо захиалах боломжтой',
 };
 
 export const DEFAULT_STORE_CONFIG: StoreConfig = {

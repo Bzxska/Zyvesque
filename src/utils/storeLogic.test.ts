@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import {
   buildDefaultCustomSizeChartForProduct,
   buildFormattedShippingAddress,
+  buildOrderItemsSummary,
+  buildOrderLookupId,
   calculateOrderSummary,
   calculateOrderTotals,
   calculateShipping,
   calculateSubtotal,
   computeCustomerOrderHistory,
+  computeDropCountdown,
   computePeriodComparison,
   computeRevenueTrendSeries,
   computeSalesMetrics,
@@ -17,6 +20,7 @@ import {
   computeTotalStockFromSizes,
   createDeletedCustomTextSnapshot,
   createDeletedFieldSnapshot,
+  datetimeLocalInputToIso,
   filterOrders,
   filterOrdersByDateRange,
   filterProducts,
@@ -32,11 +36,15 @@ import {
   getTotalProductStock,
   hasLowStockWarning,
   hasVisibleText,
+  isDropBannerActive,
   isOwnerEmail,
   isProductOutOfStock,
+  isoToDatetimeLocalInput,
   matchesOrderLookup,
   matchesOrderPhone,
   mergeSiteContent,
+  normalizeLookupPhoneDigits,
+  normalizeOrderLookupNumber,
   ordersToCsv,
   recommendSize,
   recommendSizeForProduct,
@@ -1450,3 +1458,73 @@ test('hasVisibleText and deleted text snapshot helpers remember only valid just-
     },
   });
 });
+
+test('computeDropCountdown, isDropBannerActive, and datetime-local helpers calculate remaining and expired states accurately', () => {
+  assert.equal(isDropBannerActive({ dropBannerEnabled: 'true' }), true);
+  assert.equal(isDropBannerActive({ dropBannerEnabled: 'false' }), false);
+  assert.equal(isDropBannerActive({ dropBannerEnabled: '' }), false);
+
+  const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+  // 2 days, 3 hours, 4 minutes, 5 seconds in the future
+  const targetIso = new Date(
+    now + ((2 * 86400 + 3 * 3600 + 4 * 60 + 5) * 1000)
+  ).toISOString();
+
+  const active = computeDropCountdown(targetIso, now);
+  assert.equal(active.valid, true);
+  assert.equal(active.expired, false);
+  assert.equal(active.days, 2);
+  assert.equal(active.hours, 3);
+  assert.equal(active.minutes, 4);
+  assert.equal(active.seconds, 5);
+
+  const expired = computeDropCountdown(targetIso, Date.parse(targetIso) + 5000);
+  assert.equal(expired.valid, true);
+  assert.equal(expired.expired, true);
+  assert.equal(expired.totalMs, 0);
+
+  const empty = computeDropCountdown('', now);
+  assert.equal(empty.valid, false);
+  assert.equal(empty.expired, false);
+
+  const invalid = computeDropCountdown('not-a-date', now);
+  assert.equal(invalid.valid, false);
+
+  const localStr = isoToDatetimeLocalInput(targetIso);
+  assert.match(localStr, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+  const roundTrippedIso = datetimeLocalInputToIso(localStr);
+  assert.ok(Number.isFinite(Date.parse(roundTrippedIso)));
+  assert.equal(datetimeLocalInputToIso(''), '');
+});
+
+test('cross-device order lookup helpers normalize inputs, build zero-PII summaries, and derive deterministic IDs', async () => {
+  assert.equal(normalizeOrderLookupNumber(' zyv-261214-ab12 '), 'ZYV-261214-AB12');
+  assert.equal(normalizeLookupPhoneDigits('9911-2233'), '99112233');
+  assert.equal(normalizeLookupPhoneDigits('+976 9911 2233'), '99112233');
+
+  const id1 = await buildOrderLookupId('ZYV-261214-AB12', '99112233');
+  const id2 = await buildOrderLookupId(' zyv-261214-ab12 ', '+976 9911-2233');
+  const idDiffPhone = await buildOrderLookupId('ZYV-261214-AB12', '88112233');
+  const idDiffOrder = await buildOrderLookupId('ZYV-261214-ZZZZ', '99112233');
+
+  assert.match(id1, /^trk_[a-f0-9]{16,32}$/);
+  assert.equal(id1, id2);
+  assert.notEqual(id1, idDiffPhone);
+  assert.notEqual(id1, idDiffOrder);
+
+  // Rejects short/incomplete credentials
+  assert.equal(await buildOrderLookupId('ZYV', '99112233'), '');
+  assert.equal(await buildOrderLookupId('ZYV-261214-AB12', '9911223'), '');
+
+  const summary = buildOrderItemsSummary([
+    { name: 'Fearless Chrome Spike Shell Jacket', size: 'L', quantity: 2 },
+    { name: 'Boxy Hoodie', size: 'M', quantity: 1 },
+  ]);
+  assert.deepEqual(summary, [
+    '2x Fearless Chrome Spike Shell Jacket (L)',
+    '1x Boxy Hoodie (M)',
+  ]);
+  assert.deepEqual(buildOrderItemsSummary([]), ['1x Zyvesque Захиалга']);
+});
+
+

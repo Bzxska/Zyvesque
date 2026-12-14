@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Ruler, X } from 'lucide-react';
+import { Minus, Plus, Ruler, X } from 'lucide-react';
 import type { Product, SiteContent, StoreCategory, StoreConfig } from '../types/store';
 import {
   formatCurrency,
@@ -25,7 +25,7 @@ interface ProductModalProps {
   recommendedBottomSize?: string;
   onOpenSizingPage?: () => void;
   onClose: () => void;
-  onAddToBag: (product: Product, size: string) => void;
+  onAddToBag: (product: Product, size: string, quantity?: number) => void;
 }
 
 export const ProductModal: React.FC<ProductModalProps> = ({
@@ -42,6 +42,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   onAddToBag,
 }) => {
   const [selectedSize, setSelectedSize] = useState<string>(product?.sizes[0] ?? 'L');
+  const [quantity, setQuantity] = useState<number>(1);
   const [viewMode, setViewMode] = useState<'garment' | 'motif'>('garment');
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
 
@@ -76,6 +77,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     if (product) {
       const initial = getFirstAvailableSize(product, matchedRecSize);
       setSelectedSize(initial);
+      setQuantity(1);
       setViewMode('garment');
       setActivePhotoIndex(0);
     }
@@ -87,6 +89,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     ? selectedSize
     : getFirstAvailableSize(product);
   const activeSizeStock = getSizeStock(product, activeSize);
+  const safeQty = activeSizeStock > 0 ? Math.min(Math.max(1, quantity), activeSizeStock) : 1;
   const totalStock = getTotalProductStock(product);
   const outOfStock = isProductOutOfStock(product);
   const activePhotoUrl = photos[activePhotoIndex] ?? photos[0];
@@ -279,7 +282,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 <div className="mt-3 rounded border border-[rgba(132,124,250,0.18)] bg-[#060616]/90 px-3 py-2 text-[11px]">
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[#9B9BC2]">
                     <span className="font-medium text-[#C6C0FF]">
-                      {resolvedChart.isCustom ? 'Энэ загварын хэмжилт' : 'Ангиллын хэмжилт'} ({activeSize})
+                      {resolvedChart.isCustom ? 'Энэ загварын хэмжээ' : 'Ангиллын хэмжээ'} ({activeSize})
                     </span>
                     {resolvedChart.mode === 'accessories' ? (
                       <span className="font-mono-data text-[#F2F0FA]">
@@ -293,7 +296,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                         if (!row) return null;
                         return (
                           <span className="font-mono-data text-[#F2F0FA]">
-                            Бүсэлхий {row.waistCm} см · Урт {row.lengthCm} см · Гуя {row.thighCm} см
+                            Өндөр {row.heightRange} · Жин {row.weightRange}
                           </span>
                         );
                       })()
@@ -305,7 +308,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                         if (!row) return null;
                         return (
                           <span className="font-mono-data text-[#F2F0FA]">
-                            Цээж {row.chestCm} см · Мөр {row.shoulderCm} см · Урт {row.lengthCm} см
+                            Өндөр {row.heightRange} · Жин {row.weightRange}
                           </span>
                         );
                       })()
@@ -316,26 +319,73 @@ export const ProductModal: React.FC<ProductModalProps> = ({
             </div>
           </div>
 
-          <div className="mt-8">
-            <button
-              type="button"
-              disabled={outOfStock || activeSizeStock <= 0}
-              onClick={() => {
-                onAddToBag(product, activeSize);
-                onClose();
-              }}
-              className="w-full rounded-md bg-[#8E82FA] px-5 py-3 text-sm font-semibold text-[#04030D] hover:bg-[#B8B0FF] disabled:cursor-not-allowed disabled:opacity-40 transition-colors cursor-pointer"
-            >
-              {outOfStock || activeSizeStock <= 0
-                ? siteContent.productOutOfStockLabel
-                : `${activeSize} · ${siteContent.productAddBtn} — ${formatCurrency(product.price)}`}
-            </button>
-            <p className="mt-3 text-center text-xs text-[#9B9BC2]">
-              {siteContent.productModalDeliveryNote}
-            </p>
-            <p className="mt-1.5 text-center text-[11px] leading-relaxed text-[#A9A0FF]/90">
-              {siteContent.noRefundPolicyTitle}: {siteContent.noRefundPolicyText}
-            </p>
+          <div className="mt-6 space-y-4">
+            {/* Quantity Selector */}
+            <div className="flex items-center justify-between gap-3 rounded-md border border-[rgba(132,124,250,0.2)] bg-[#060616]/90 px-3.5 py-2.5">
+              <div>
+                <p className="text-xs font-medium text-[#F2F0FA]">Тоо ширхэг</p>
+                <p className="font-mono-data text-[11px] text-[#9B9BC2]">
+                  {activeSizeStock > 0
+                    ? `${activeSize} размер: ${activeSizeStock}ш бэлэн`
+                    : `${activeSize} размер дууссан`}
+                </p>
+              </div>
+              <div className="inline-flex items-center rounded border border-[rgba(132,124,250,0.24)] bg-[#050512]">
+                <button
+                  type="button"
+                  disabled={outOfStock || activeSizeStock <= 0 || safeQty <= 1}
+                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                  aria-label="Тоо ширхэг хасах"
+                  className="px-3 py-2 text-[#C6C0FF] hover:bg-[#8E82FA]/15 hover:text-white disabled:cursor-not-allowed disabled:opacity-35 transition-colors cursor-pointer"
+                >
+                  <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <input
+                  type="number"
+                  aria-label="Худалдан авах тоо ширхэг"
+                  min={1}
+                  max={Math.max(1, activeSizeStock)}
+                  disabled={outOfStock || activeSizeStock <= 0}
+                  value={safeQty}
+                  onChange={(e) => {
+                    const parsed = Math.floor(Number(e.target.value) || 1);
+                    setQuantity(Math.min(Math.max(1, activeSizeStock), Math.max(1, parsed)));
+                  }}
+                  className="font-mono-data w-12 bg-transparent py-1.5 text-center text-xs font-semibold text-[#F2F0FA] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                />
+                <button
+                  type="button"
+                  disabled={outOfStock || activeSizeStock <= 0 || safeQty >= activeSizeStock}
+                  onClick={() => setQuantity((q) => Math.min(activeSizeStock, q + 1))}
+                  aria-label="Тоо ширхэг нэмэх"
+                  className="px-3 py-2 text-[#C6C0FF] hover:bg-[#8E82FA]/15 hover:text-white disabled:cursor-not-allowed disabled:opacity-35 transition-colors cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <button
+                type="button"
+                disabled={outOfStock || activeSizeStock <= 0}
+                onClick={() => {
+                  onAddToBag(product, activeSize, safeQty);
+                  onClose();
+                }}
+                className="w-full rounded-md bg-[#8E82FA] px-5 py-3 text-sm font-semibold text-[#04030D] hover:bg-[#B8B0FF] disabled:cursor-not-allowed disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                {outOfStock || activeSizeStock <= 0
+                  ? siteContent.productOutOfStockLabel
+                  : `${activeSize}${safeQty > 1 ? ` × ${safeQty}` : ''} · ${siteContent.productAddBtn} — ${formatCurrency(product.price * safeQty)}`}
+              </button>
+              <p className="mt-3 text-center text-xs text-[#9B9BC2]">
+                {siteContent.productModalDeliveryNote}
+              </p>
+              <p className="mt-1.5 text-center text-[11px] leading-relaxed text-[#A9A0FF]/90">
+                {siteContent.noRefundPolicyTitle}: {siteContent.noRefundPolicyText}
+              </p>
+            </div>
           </div>
         </div>
       </div>

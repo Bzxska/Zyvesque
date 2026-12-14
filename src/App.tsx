@@ -4,6 +4,7 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { CartDrawer } from './components/CartDrawer';
 import { ZyvesqueNavbarLogo } from './components/ChromeMotifs';
 import { CollectionPage } from './components/CollectionPage';
+import { DropCountdownBanner } from './components/DropCountdownBanner';
 import { Header } from './components/Header';
 import { HeroSection } from './components/HeroSection';
 import { LookbookSection } from './components/LookbookSection';
@@ -275,7 +276,8 @@ export default function App() {
     return Array.from(map.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
   }, [localSessionOrders, userOrders]);
 
-  const handleAddToBag = (product: Product, size: string) => {
+  const handleAddToBag = (product: Product, size: string, quantity = 1) => {
+    const requestedQty = Math.max(1, Math.floor(Number(quantity) || 1));
     const maxForSize = getSizeStock(product, size);
     if (maxForSize <= 0) {
       setBagToast(`${product.name} (${size}) размер дууссан байна`);
@@ -284,11 +286,14 @@ export default function App() {
     }
     const currentQty =
       cart.find((item) => item.productId === product.id && item.size === size)?.quantity ?? 0;
-    if (currentQty >= maxForSize) {
+    const remainingCanAdd = Math.max(0, maxForSize - currentQty);
+    if (remainingCanAdd <= 0) {
       setBagToast(`${product.name} (${size}) хамгийн ихдээ ${maxForSize} ширхэг үлдсэн байна`);
       setTimeout(() => setBagToast(null), 2400);
       return;
     }
+
+    const qtyToAdd = Math.min(requestedQty, remainingCanAdd);
 
     setCart((prev) => {
       const idx = prev.findIndex(
@@ -296,7 +301,7 @@ export default function App() {
       );
       if (idx >= 0) {
         const next = [...prev];
-        next[idx] = { ...next[idx], quantity: Math.min(maxForSize, next[idx].quantity + 1) };
+        next[idx] = { ...next[idx], quantity: Math.min(maxForSize, next[idx].quantity + qtyToAdd) };
         return next;
       }
       return [
@@ -311,12 +316,15 @@ export default function App() {
           imageUrl: product.imageUrl,
           size,
           unitPrice: product.price,
-          quantity: 1,
+          quantity: qtyToAdd,
         },
       ];
     });
-    setBagToast(`${product.name} (${size}) сагсанд нэмэгдлээ`);
-    setTimeout(() => setBagToast(null), 2400);
+    const qtySuffix = qtyToAdd > 1 ? ` × ${qtyToAdd}` : '';
+    const cappedNote =
+      qtyToAdd < requestedQty ? ` (нийт үлдэгдэл: ${maxForSize}ш)` : '';
+    setBagToast(`${product.name} (${size})${qtySuffix} сагсанд нэмэгдлээ${cappedNote}`);
+    setTimeout(() => setBagToast(null), 2600);
   };
 
   const handleUpdateQty = (productId: string, size: string, delta: number) => {
@@ -554,7 +562,7 @@ interface StorefrontShellProps {
   onSearchChange: (q: string) => void;
   onInspectProduct: (p: Product | null) => void;
   onQuickAdd: (p: Product) => void;
-  onAddToBag: (p: Product, size: string) => void;
+  onAddToBag: (p: Product, size: string, quantity?: number) => void;
   onUpdateQty: (productId: string, size: string, delta: number) => void;
   onRemoveItem: (productId: string, size: string) => void;
   onChangeHeight: (h: number) => void;
@@ -615,6 +623,10 @@ function StorefrontShell({
       <SpaceBackdrop />
 
       <div className="relative z-10">
+        <DropCountdownBanner
+          siteContent={siteContent}
+          onOpenCollectionPage={onOpenCollectionPage}
+        />
         <Header
           currentView={view}
           cartCount={cartCount}

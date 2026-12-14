@@ -108,6 +108,17 @@ export interface Order {
   isDemo?: boolean;
 }
 
+export interface PublicOrderStatus {
+  id: string;
+  orderNumber: string;
+  status: OrderStatus;
+  itemsCount: number;
+  itemsSummary: string[];
+  total: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface PromoCode {
   code: string;
   type: 'percent' | 'fixed';
@@ -312,6 +323,13 @@ export interface SiteContent {
   statusVerifiedLabel: string;
   statusShippedLabel: string;
   statusCancelledLabel: string;
+
+  dropBannerEnabled: string;
+  dropBannerBadge: string;
+  dropBannerTitle: string;
+  dropBannerTargetIso: string;
+  dropBannerCtaLabel: string;
+  dropBannerExpiredText: string;
 }
 
 export interface StoreConfig {

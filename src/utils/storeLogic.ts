@@ -1963,3 +1963,158 @@ export function validateStructuredDeliveryAddress(parts: StructuredDeliveryAddre
     errors,
   };
 }
+
+export interface DropCountdownParts {
+  valid: boolean;
+  expired: boolean;
+  totalMs: number;
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+}
+
+export function isDropBannerActive(
+  siteContent?: Pick<SiteContent, 'dropBannerEnabled'> | null
+): boolean {
+  return String(siteContent?.dropBannerEnabled ?? '').trim().toLowerCase() === 'true';
+}
+
+export function computeDropCountdown(
+  targetIso: string | undefined | null,
+  nowMs: number = Date.now()
+): DropCountdownParts {
+  const trimmed = String(targetIso ?? '').trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      expired: false,
+      totalMs: 0,
+      days: 0,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+    };
+  }
+  const targetMs = Date.parse(trimmed);
+  if (!Number.isFinite(targetMs)) {
+    return {
+      valid: false,
+      expired: false,
+      totalMs: 0,
+      days: 0,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+    };
+  }
+  const diff = targetMs - nowMs;
+  if (diff <= 0) {
+    return {
+      valid: true,
+      expired: true,
+      totalMs: 0,
+      days: 0,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+    };
+  }
+  const totalSeconds = Math.floor(diff / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return {
+    valid: true,
+    expired: false,
+    totalMs: diff,
+    days,
+    hours,
+    minutes,
+    seconds,
+  };
+}
+
+export function isoToDatetimeLocalInput(iso: string | undefined | null): string {
+  const trimmed = String(iso ?? '').trim();
+  if (!trimmed) return '';
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function datetimeLocalInputToIso(localVal: string | undefined | null): string {
+  const trimmed = String(localVal ?? '').trim();
+  if (!trimmed) return '';
+  const d = new Date(trimmed);
+  if (!Number.isFinite(d.getTime())) return '';
+  return d.toISOString();
+}
+
+export function normalizeOrderLookupNumber(orderNumber: string): string {
+  return orderNumber
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/[^A-Z0-9-]/g, '');
+}
+
+export function normalizeLookupPhoneDigits(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('976')) {
+    return digits.slice(3);
+  }
+  return digits;
+}
+
+export function buildOrderItemsSummary(
+  items: Array<{ name: string; size: string; quantity: number }>
+): string[] {
+  const out = items
+    .slice(0, BLUEPRINT_LIMITS.maxLineItems)
+    .map((item) => {
+      const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+      const cleanName = truncateForBlueprint(item.name || 'Бараа', 90);
+      const cleanSize = truncateForBlueprint(item.size || 'OS', 16);
+      return truncateForBlueprint(`${qty}x ${cleanName} (${cleanSize})`, 140);
+    })
+    .filter((line) => line.length > 0);
+  return out.length > 0 ? out : ['1x Zyvesque Захиалга'];
+}
+
+export async function buildOrderLookupId(
+  orderNumber: string,
+  customerPhone: string
+): Promise<string> {
+  const cleanOrder = normalizeOrderLookupNumber(orderNumber);
+  const cleanPhone = normalizeLookupPhoneDigits(customerPhone);
+  if (cleanOrder.length < 4 || cleanPhone.length < 8) return '';
+
+  const payload = `${cleanOrder}::${cleanPhone}`;
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const encoded = new TextEncoder().encode(payload);
+    const hashBuf = await subtle.digest('SHA-256', encoded);
+    const hex = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return `trk_${hex.slice(0, 32)}`;
+  }
+
+  // Deterministic fallback hash if Web Crypto is unavailable in an exotic runtime
+  let h1 = 0xdeadbeef ^ payload.length;
+  let h2 = 0x41c6ce57 ^ payload.length;
+  for (let i = 0; i < payload.length; i++) {
+    const ch = payload.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const part2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `trk_${part1}${part2}`;
+}
+
+

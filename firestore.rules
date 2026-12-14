@@ -207,6 +207,23 @@ service cloud.firestore {
       && data.addedAt is timestamp;
     }
 
+    function isValidOrderStatusLookup(data) {
+      return data.keys().hasAll([
+        'orderNumber', 'status', 'itemsCount', 'itemsSummary', 'total', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'orderNumber', 'status', 'itemsCount', 'itemsSummary', 'total', 'createdAt', 'updatedAt'
+      ])
+      && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 32 && data.orderNumber.matches('^[A-Z0-9\\-]+$')
+      && data.status is string && data.status in ['pending_verification', 'verified', 'shipped', 'cancelled']
+      && data.itemsCount is number && data.itemsCount >= 1 && data.itemsCount <= 100
+      && data.itemsSummary is list && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 15
+      && data.itemsSummary[0] is string && data.itemsSummary[0].size() >= 1 && data.itemsSummary[0].size() <= 140
+      && data.total is number && data.total >= 0 && data.total <= 505000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection Rules
     // =========================================================================
@@ -274,6 +291,25 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isAdmin();
       allow delete: if false;
+    }
+
+    match /orderStatus/{lookupId} {
+      allow get: if isValidId(lookupId);
+      allow list: if false;
+      allow create: if isValidId(lookupId)
+        && isValidOrderStatusLookup(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().status == 'pending_verification' || isAdmin()
+        );
+      allow update: if isValidId(lookupId)
+        && isValidOrderStatusLookup(incoming())
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(lookupId) && isAdmin();
     }
 
     match /admins/{adminId} {

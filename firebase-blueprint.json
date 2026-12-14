@@ -395,6 +395,56 @@
         }
       },
       "required": ["email", "role", "addedAt"]
+    },
+    "OrderStatusLookup": {
+      "title": "OrderStatusLookup",
+      "description": "PII-free public order status record keyed by SHA-256 hash of orderNumber and customer phone for cross-device guest tracking.",
+      "type": "object",
+      "properties": {
+        "orderNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9-]+$",
+          "description": "Human-readable order code."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending_verification", "verified", "shipped", "cancelled"],
+          "description": "Current verification and fulfillment status."
+        },
+        "itemsCount": {
+          "type": "number",
+          "description": "Total unit count in the order."
+        },
+        "itemsSummary": {
+          "type": "array",
+          "description": "Non-PII garment summary strings (max 15)."
+        },
+        "total": {
+          "type": "number",
+          "description": "Total order amount in MNT."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "orderNumber",
+        "status",
+        "itemsCount",
+        "itemsSummary",
+        "total",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -405,6 +455,10 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
       "description": "Bank transfer customer orders; owner and admin read, authenticated or guest create with pending_verification, admin verification and fulfillment updates."
+    },
+    "/orderStatus/{lookupId}": {
+      "schema": { "$ref": "#/entities/OrderStatusLookup" },
+      "description": "PII-free order status lookup keyed by hashed orderNumber + phone; direct get only (no list), guest create as pending_verification, admin-only status updates and deletes."
     },
     "/storeConfig/{configId}": {
       "schema": { "$ref": "#/entities/StoreConfig" },

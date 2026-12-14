@@ -890,15 +890,38 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
             <div className="space-y-5 py-4">
               <div className="rounded-md border border-emerald-500/30 bg-emerald-950/20 p-5">
                 <p className="text-xs font-medium text-emerald-300">{siteContent.cartReceiptBadge}</p>
-                <h3 className="font-display mt-1 text-2xl font-semibold text-[#F2F0FA]">
-                  Захиалга {confirmedOrder.orderNumber}
-                </h3>
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-2xl font-semibold text-[#F2F0FA]">
+                    Захиалга {confirmedOrder.orderNumber}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy('orderNum', confirmedOrder.orderNumber)}
+                    className="inline-flex items-center gap-1.5 rounded border border-emerald-400/35 bg-emerald-950/40 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:border-emerald-300 hover:text-white cursor-pointer"
+                  >
+                    {copiedField === 'orderNum' ? (
+                      <>
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                        Хуулагдлаа
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                        Дугаар хуулах
+                      </>
+                    )}
+                  </button>
+                </div>
                 <p className="mt-2 text-xs leading-relaxed text-[#9B9BC2]">
                   Төлөв: <strong className="text-[#F2F0FA]">{siteContent.statusPendingLabel}</strong>. Манай баг{' '}
                   <span className="font-mono-data text-[#A9A0FF]">
                     {confirmedOrder.customerPhone}
                   </span>{' '}
-                  дугаар болон шилжүүлгийн мэдээллийг шалгаж баталгаажуулаад имэйлээр мэдэгдэнэ.
+                  дугаар болон шилжүүлгийн мэдээллийг шалгаж баталгаажуулна.
+                </p>
+                <p className="mt-2 rounded border border-[rgba(132,124,250,0.2)] bg-[#050512]/80 px-3 py-2 text-[11px] leading-relaxed text-[#C6C0FF]">
+                  Захиалгын дугаараа хадгалаарай — ямар ч утас, компьютер дээр «Захиалга» хэсэгт{' '}
+                  <strong className="text-[#F2F0FA]">захиалгын дугаар + утасны дугаараа</strong> оруулж баталгаажсан эсэхийг шууд шалгах боломжтой.
                 </p>
               </div>
 

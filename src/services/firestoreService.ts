@@ -33,6 +33,7 @@ import type {
   OrderStatus,
   Product,
   PromoCode,
+  PublicOrderStatus,
   SiteContent,
   StoreCategory,
   StoreConfig,
@@ -40,6 +41,8 @@ import type {
 import {
   BLUEPRINT_LIMITS,
   buildDefaultTransferRef,
+  buildOrderItemsSummary,
+  buildOrderLookupId,
   calculateOrderSummary,
   computeTotalStockFromSizes,
   generateOrderNumber,
@@ -486,6 +489,16 @@ export async function createBankTransferOrder(params: {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 
+  await syncOrderStatusLookup({
+    orderNumber,
+    customerPhone: String(firestorePayload.customerPhone),
+    status: 'pending_verification',
+    items: itemsPayload,
+    itemsCount: totals.itemsCount,
+    total: totals.total,
+    mode: 'create',
+  });
+
   return {
     id: orderId,
     orderNumber,
@@ -528,8 +541,19 @@ export async function updateOrderStatusAdmin(params: {
   const path = `orders/${params.orderId}`;
   const orderRef = doc(db, 'orders', params.orderId);
 
+  let txResult: {
+    stockAction: 'deducted' | 'restored' | 'none';
+    lookupMeta: {
+      orderNumber: string;
+      customerPhone: string;
+      items: Array<{ name: string; size: string; quantity: number }>;
+      itemsCount: number;
+      total: number;
+    };
+  };
+
   try {
-    return await runTransaction(db, async (transaction) => {
+    txResult = await runTransaction(db, async (transaction) => {
       const orderSnap = await transaction.get(orderRef);
       if (!orderSnap.exists()) {
         throw new Error('Захиалга олдсонгүй.');
@@ -635,10 +659,141 @@ export async function updateOrderStatusAdmin(params: {
       }
       transaction.update(orderRef, orderUpdateData);
 
-      return { stockAction };
+      const rawItems = Array.isArray(orderData.items) ? orderData.items : [];
+      const mappedItems = rawItems.map((item) => {
+        const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        return {
+          name: String(rec.name ?? 'Бараа'),
+          size: String(rec.size ?? 'OS'),
+          quantity: Math.max(1, Math.floor(Number(rec.quantity) || 1)),
+        };
+      });
+
+      return {
+        stockAction,
+        lookupMeta: {
+          orderNumber: String(orderData.orderNumber ?? ''),
+          customerPhone: String(orderData.customerPhone ?? ''),
+          items: mappedItems,
+          itemsCount: Number(orderData.itemsCount ?? mappedItems.length ?? 1),
+          total: Number(orderData.total ?? 0),
+        },
+      };
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await syncOrderStatusLookup({
+    ...txResult.lookupMeta,
+    status: params.status,
+    mode: 'upsert',
+  });
+
+  return { stockAction: txResult.stockAction };
+}
+
+async function syncOrderStatusLookup(params: {
+  orderNumber: string;
+  customerPhone: string;
+  status: OrderStatus;
+  items: Array<{ name: string; size: string; quantity: number }>;
+  itemsCount: number;
+  total: number;
+  mode: 'create' | 'upsert';
+}): Promise<void> {
+  const lookupId = await buildOrderLookupId(params.orderNumber, params.customerPhone);
+  if (!lookupId) return;
+
+  const cleanOrderNumber = truncateForBlueprint(
+    params.orderNumber.trim().toUpperCase().replace(/[^A-Z0-9-]/g, ''),
+    40
+  );
+  if (cleanOrderNumber.length < 4) return;
+
+  const ref = doc(db, 'orderStatus', lookupId);
+  const itemsSummary = buildOrderItemsSummary(params.items);
+  const itemsCount = Math.min(100, Math.max(1, Math.floor(Number(params.itemsCount) || 1)));
+  const total = Math.min(505000000, Math.max(0, Number(params.total) || 0));
+
+  try {
+    if (params.mode === 'upsert') {
+      const existing = await getDoc(ref);
+      if (existing.exists()) {
+        await updateDoc(ref, {
+          status: params.status,
+          itemsCount,
+          itemsSummary,
+          total,
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+    }
+
+    await setDoc(ref, {
+      orderNumber: cleanOrderNumber,
+      status: params.status,
+      itemsCount,
+      itemsSummary,
+      total,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    // Non-fatal: checkout and admin updates must still succeed even if
+    // updated Firestore rules for /orderStatus are not yet published.
+    console.warn(
+      'orderStatus sync skipped:',
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+}
+
+export type OrderStatusLookupResult =
+  | { state: 'found'; record: PublicOrderStatus }
+  | { state: 'not_found' }
+  | { state: 'invalid_input' }
+  | { state: 'rules_pending' };
+
+export async function lookupOrderStatusPublic(
+  orderNumber: string,
+  customerPhone: string
+): Promise<OrderStatusLookupResult> {
+  const lookupId = await buildOrderLookupId(orderNumber, customerPhone);
+  if (!lookupId) {
+    return { state: 'invalid_input' };
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'orderStatus', lookupId));
+    if (!snap.exists()) {
+      return { state: 'not_found' };
+    }
+    const data = snap.data();
+    const rawSummary = Array.isArray(data.itemsSummary)
+      ? data.itemsSummary.map(String).filter((line) => line.trim().length > 0)
+      : [];
+    const status = (data.status as OrderStatus) ?? 'pending_verification';
+    return {
+      state: 'found',
+      record: {
+        id: snap.id,
+        orderNumber: String(data.orderNumber ?? ''),
+        status,
+        itemsCount: Number(data.itemsCount ?? rawSummary.length ?? 1),
+        itemsSummary: rawSummary,
+        total: Number(data.total ?? 0),
+        createdAtMs: toMillis(data.createdAt),
+        updatedAtMs: toMillis(data.updatedAt),
+      },
+    };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (msg.includes('permission') || msg.includes('missing or insufficient')) {
+      return { state: 'rules_pending' };
+    }
+    throw error;
   }
 }
 
@@ -913,10 +1068,34 @@ export async function updateStoreConfigAdmin(config: StoreConfig): Promise<void>
 
 export async function deleteOrderAdmin(orderId: string): Promise<void> {
   const path = `orders/${orderId}`;
+  let orderNumber = '';
+  let customerPhone = '';
+  try {
+    const snap = await getDoc(doc(db, 'orders', orderId));
+    if (snap.exists()) {
+      const data = snap.data();
+      orderNumber = String(data.orderNumber ?? '');
+      customerPhone = String(data.customerPhone ?? '');
+    }
+  } catch {
+    // Proceed with primary order deletion even if lookup pre-read fails.
+  }
+
   try {
     await deleteDoc(doc(db, 'orders', orderId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  if (orderNumber && customerPhone) {
+    try {
+      const lookupId = await buildOrderLookupId(orderNumber, customerPhone);
+      if (lookupId) {
+        await deleteDoc(doc(db, 'orderStatus', lookupId));
+      }
+    } catch {
+      // Non-fatal cleanup
+    }
   }
 }
 
