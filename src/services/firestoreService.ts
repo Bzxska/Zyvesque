@@ -915,6 +915,57 @@ export async function resetPromoUsageAdmin(code: string): Promise<void> {
   }
 }
 
+export function subscribeProductCostsAdmin(
+  onData: (costs: Record<string, number>) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'productCosts';
+  return onSnapshot(
+    collection(db, path),
+    (snapshot) => {
+      const map: Record<string, number> = {};
+      for (const d of snapshot.docs) {
+        const raw = Number(d.data()?.costPrice);
+        if (Number.isFinite(raw) && raw >= 0) {
+          map[d.id] = Math.min(50000000, raw);
+        }
+      }
+      onData(map);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function setProductCostAdmin(productId: string, costPrice: number): Promise<void> {
+  const cleanId = productId.replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase();
+  const path = `productCosts/${cleanId}`;
+  const cleanCost = Math.min(50000000, Math.max(0, Math.round(Number(costPrice) || 0)));
+  try {
+    await setDoc(doc(db, 'productCosts', cleanId), {
+      costPrice: cleanCost,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteProductCostAdmin(productId: string): Promise<void> {
+  const cleanId = productId.replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase();
+  const path = `productCosts/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'productCosts', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 function buildNormalizedSizeStock(product: Product, cleanSizes: string[]): Record<string, number> | undefined {
   if (!product.sizeStock || Object.keys(product.sizeStock).length === 0) return undefined;
   const out: Record<string, number> = {};
@@ -1252,6 +1303,12 @@ export async function deleteProductAdmin(productId: string): Promise<void> {
     await deleteDoc(doc(db, 'products', productId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  try {
+    await deleteDoc(doc(db, 'productCosts', productId));
+  } catch {
+    // Non-fatal cleanup if no private cost doc exists
   }
 }
 

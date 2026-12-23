@@ -29,13 +29,16 @@ import {
   createBankTransferOrder,
   deleteOrderAdmin,
   deleteProductAdmin,
+  deleteProductCostAdmin,
   removeAdminUserAdmin,
   resetPromoUsageAdmin,
   seedCatalogToFirestore,
+  setProductCostAdmin,
   signInWithGoogle,
   signOutUser,
   subscribeAdminsAdmin,
   subscribeAllOrdersAdmin,
+  subscribeProductCostsAdmin,
   subscribeProducts,
   subscribePromoUsageAdmin,
   subscribeStoreConfig,
@@ -53,6 +56,7 @@ import type {
   OrderStatus,
   Product,
   ProductCategory,
+  ProductCostMap,
   ProductSortOption,
   SiteContent,
   StoreCategory,
@@ -131,6 +135,7 @@ export default function App() {
   const [adminOrders, setAdminOrders] = useState<Order[]>([]);
   const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
   const [promoUsage, setPromoUsage] = useState<Record<string, number>>({});
+  const [productCosts, setProductCosts] = useState<ProductCostMap>({});
   const [localSessionOrders, setLocalSessionOrders] = useState<Order[]>([]);
 
   useEffect(() => {
@@ -250,6 +255,7 @@ export default function App() {
       setAdminOrders([]);
       setAdminUsers([]);
       setPromoUsage({});
+      setProductCosts({});
       return;
     }
     const unsubOrders = subscribeAllOrdersAdmin(
@@ -264,10 +270,15 @@ export default function App() {
       (usage) => setPromoUsage(usage),
       () => setPromoUsage({})
     );
+    const unsubCosts = subscribeProductCostsAdmin(
+      (costs) => setProductCosts(costs),
+      () => setProductCosts({})
+    );
     return () => {
       unsubOrders();
       unsubAdmins();
       unsubPromoUsage();
+      unsubCosts();
     };
   }, [authReady, user, isAdmin]);
 
@@ -500,6 +511,14 @@ export default function App() {
     await upsertProductAdmin(product, isNew);
   };
 
+  const handleAdminSaveProductCost = async (productId: string, costPrice: number | null) => {
+    if (costPrice === null) {
+      await deleteProductCostAdmin(productId);
+    } else {
+      await setProductCostAdmin(productId, costPrice);
+    }
+  };
+
   const handleAdminUpdateStoreConfig = async (nextConfig: StoreConfig) => {
     await updateStoreConfigAdmin(nextConfig);
   };
@@ -560,6 +579,7 @@ export default function App() {
         storeConfig={storeConfig}
         adminUsers={adminUsers}
         promoUsage={promoUsage}
+        productCosts={productCosts}
         onSignInGoogle={handleSignInGoogle}
         onSignOut={signOutUser}
         onBackToStore={() => {
@@ -570,6 +590,7 @@ export default function App() {
         onUpdateOrderStatus={handleAdminUpdateOrderStatus}
         onDeleteOrder={deleteOrderAdmin}
         onUpsertProduct={handleAdminUpsertProduct}
+        onSaveProductCost={handleAdminSaveProductCost}
         onDeleteProduct={deleteProductAdmin}
         onSeedCatalog={seedCatalogToFirestore}
         onUpdateStoreConfig={handleAdminUpdateStoreConfig}

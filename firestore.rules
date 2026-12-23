@@ -234,6 +234,13 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidProductCost(data) {
+      return data.keys().hasAll(['costPrice', 'updatedAt'])
+      && data.keys().hasOnly(['costPrice', 'updatedAt'])
+      && data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 50000000
+      && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection Rules
     // =========================================================================
@@ -248,6 +255,16 @@ service cloud.firestore {
       allow update: if isValidId(productId)
         && isValidProduct(incoming())
         && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    match /productCosts/{productId} {
+      allow get: if isValidId(productId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(productId)
+        && isValidProductCost(incoming())
         && incoming().updatedAt == request.time
         && isAdmin();
       allow delete: if isValidId(productId) && isAdmin();

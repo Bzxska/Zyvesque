@@ -406,3 +406,50 @@ export interface AdminUserRecord {
   addedAtMs: number;
 }
 
+export type ProductCostMap = Record<string, number>;
+
+export interface UnitProfitStats {
+  sellingPrice: number;
+  costPrice: number | null;
+  unitProfit: number | null;
+  marginPct: number | null;
+}
+
+export interface ProductProfitStat {
+  productId: string;
+  sku: string;
+  name: string;
+  category: ProductCategory;
+  sellingPrice: number;
+  costPrice: number | null;
+  unitProfit: number | null;
+  marginPct: number | null;
+  unitsSold: number;
+  netRevenue: number;
+  totalCost: number;
+  realizedProfit: number;
+  realizedMarginPct: number | null;
+  hasMissingCostSale: boolean;
+  stock: number;
+  potentialProfit: number | null;
+}
+
+export interface ProfitMetrics {
+  totalOrders: number;
+  netRevenue: number;
+  trackedRevenue: number;
+  untrackedRevenue: number;
+  totalDiscounts: number;
+  totalCost: number;
+  grossProfit: number;
+  marginPct: number;
+  missingCostUnits: number;
+  missingCostProductCount: number;
+  inventorySellingValue: number;
+  inventoryCostValue: number;
+  inventoryPotentialProfit: number;
+  inventoryTrackedProducts: number;
+  byProduct: ProductProfitStat[];
+}
+
+

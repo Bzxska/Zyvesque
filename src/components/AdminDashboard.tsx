@@ -43,6 +43,7 @@ import {
   Undo2,
   Upload,
   UserCheck,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
@@ -64,6 +65,7 @@ import type {
   OrderStatus,
   Product,
   ProductCategory,
+  ProductCostMap,
   ProductCustomSizeChart,
   PromoCode,
   SiteContent,
@@ -79,12 +81,14 @@ import {
   computeCustomerOrderHistory,
   computeDropCountdown,
   computePeriodComparison,
+  computeProfitMetrics,
   computePromoUsageFromOrders,
   computeRevenueTrendSeries,
   computeSizeDemandStats,
   computeStatusFunnelStats,
   computeTopProducts,
   computeTotalStockFromSizes,
+  computeUnitProfit,
   createDeletedFieldSnapshot,
   datetimeLocalInputToIso,
   filterOrders,
@@ -110,7 +114,7 @@ import {
 } from '../utils/storeLogic';
 import { MotifRenderer, ZyvesqueNavbarLogo } from './ChromeMotifs';
 
-type AdminTab = 'overview' | 'transfers' | 'inventory' | 'content' | 'bank' | 'access';
+type AdminTab = 'overview' | 'profit' | 'transfers' | 'inventory' | 'content' | 'bank' | 'access';
 
 interface AdminDashboardProps {
   user: User | null;
@@ -122,6 +126,7 @@ interface AdminDashboardProps {
   storeConfig: StoreConfig;
   adminUsers: AdminUserRecord[];
   promoUsage?: Record<string, number>;
+  productCosts?: ProductCostMap;
   onSignInGoogle: () => Promise<User | null>;
   onSignOut: () => Promise<void>;
   onBackToStore: () => void;
@@ -133,6 +138,7 @@ interface AdminDashboardProps {
   ) => Promise<{ stockAction: 'deducted' | 'restored' | 'none' } | void>;
   onDeleteOrder: (orderId: string) => Promise<void>;
   onUpsertProduct: (product: Product, isNew: boolean) => Promise<void>;
+  onSaveProductCost?: (productId: string, costPrice: number | null) => Promise<void>;
   onDeleteProduct: (productId: string) => Promise<void>;
   onSeedCatalog: () => Promise<void>;
   onUpdateStoreConfig: (config: StoreConfig) => Promise<void>;
@@ -147,6 +153,7 @@ interface ProductDraft {
   sku: string;
   category: ProductCategory;
   price: string;
+  costPrice: string;
   stock: string;
   sizeStock: Record<string, number>;
   featured: boolean;
@@ -215,6 +222,7 @@ function emptyProductDraft(defaultCategory: ProductCategory = 'Hoodies'): Produc
     sku: '',
     category: defaultCategory,
     price: '290000',
+    costPrice: '',
     stock: String(computeTotalStockFromSizes(sizeStock, defaultSizes)),
     sizeStock,
     featured: false,
@@ -234,7 +242,7 @@ function emptyProductDraft(defaultCategory: ProductCategory = 'Hoodies'): Produc
   };
 }
 
-function draftFromProduct(p: Product): ProductDraft {
+function draftFromProduct(p: Product, costPrice?: number): ProductDraft {
   const sizeStock = syncSizeStockDraft(p.sizes, p.sizeStock, p.stock);
   return {
     id: p.id,
@@ -242,6 +250,10 @@ function draftFromProduct(p: Product): ProductDraft {
     sku: p.sku,
     category: p.category,
     price: String(p.price),
+    costPrice:
+      typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice >= 0
+        ? String(costPrice)
+        : '',
     stock: String(computeTotalStockFromSizes(sizeStock, p.sizes)),
     sizeStock,
     featured: Boolean(p.featured),
@@ -273,6 +285,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   storeConfig,
   adminUsers,
   promoUsage = {},
+  productCosts = {},
   onSignInGoogle,
   onSignOut,
   onBackToStore,
@@ -280,6 +293,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onUpdateOrderStatus,
   onDeleteOrder,
   onUpsertProduct,
+  onSaveProductCost,
   onDeleteProduct,
   onSeedCatalog,
   onUpdateStoreConfig,
@@ -321,6 +335,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState<'All' | ProductCategory>('All');
   const [inventoryStockFilter, setInventoryStockFilter] = useState<'all' | 'low' | 'out'>('all');
   const [inventoryViewMode, setInventoryViewMode] = useState<'table' | 'matrix'>('table');
+  const [profitVerifiedOnly, setProfitVerifiedOnly] = useState(false);
+  const [inlineCostEditId, setInlineCostEditId] = useState<string | null>(null);
+  const [inlineCostDraft, setInlineCostDraft] = useState('');
   const [printableOrders, setPrintableOrders] = useState<Order[]>([]);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [bulkConfirmCancel, setBulkConfirmCancel] = useState(false);
@@ -480,6 +497,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     () => computeSizeDemandStats(periodComparison.currentOrders, products),
     [periodComparison.currentOrders, products]
   );
+  const profitMetrics = useMemo(
+    () =>
+      computeProfitMetrics(periodComparison.currentOrders, products, productCosts, {
+        verifiedOnly: profitVerifiedOnly,
+      }),
+    [periodComparison.currentOrders, products, productCosts, profitVerifiedOnly]
+  );
+  const draftUnitProfit = useMemo(() => {
+    const selling = Number(productDraft.price) || 0;
+    const rawCost = productDraft.costPrice.trim();
+    if (!rawCost) return computeUnitProfit(selling, null);
+    const parsed = Number(rawCost);
+    if (!Number.isFinite(parsed) || parsed < 0) return computeUnitProfit(selling, null);
+    return computeUnitProfit(selling, parsed);
+  }, [productDraft.price, productDraft.costPrice]);
   const filteredOrders = useMemo(
     () => filterOrders(adminOrders, { status: statusFilter, query: searchQuery }),
     [adminOrders, statusFilter, searchQuery]
@@ -913,6 +945,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setErrorMsg('Үнэ нь 1₮ - 50,000,000₮ хооронд байх ёстой.');
       return;
     }
+    const rawCostInput = productDraft.costPrice.trim();
+    let parsedCost: number | null = null;
+    if (rawCostInput !== '') {
+      const candidateCost = Number(rawCostInput);
+      if (!Number.isFinite(candidateCost) || candidateCost < 0 || candidateCost > 50000000) {
+        setErrorMsg('Өртөг үнэ нь 0₮ - 50,000,000₮ хооронд байх ёстой.');
+        return;
+      }
+      parsedCost = Math.round(candidateCost);
+    }
 
     setBusyAction(true);
     setErrorMsg(null);
@@ -973,6 +1015,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       };
 
       await onUpsertProduct(product, isNew);
+      if (onSaveProductCost) {
+        if (parsedCost !== null) {
+          await onSaveProductCost(product.id, parsedCost);
+        } else if (!isNew && productCosts[product.id] !== undefined) {
+          await onSaveProductCost(product.id, null);
+        }
+      }
       showToast(
         isNew
           ? `«${product.name}» загвар шинээр хадгалагдлаа.`
@@ -981,6 +1030,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setEditorMode('closed');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Бүтээгдэхүүн хадгалахад алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleSaveInlineCost = async (productId: string) => {
+    if (!onSaveProductCost) return;
+    const raw = inlineCostDraft.trim();
+    if (raw === '') {
+      setBusyAction(true);
+      setErrorMsg(null);
+      try {
+        await onSaveProductCost(productId, null);
+        setInlineCostEditId(null);
+        setInlineCostDraft('');
+        showToast('Өртөг үнэ арилгагдлаа.');
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Өртөг үнэ хадгалахад алдаа гарлаа.');
+      } finally {
+        setBusyAction(false);
+      }
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 50000000) {
+      setErrorMsg('Өртөг үнэ нь 0₮ - 50,000,000₮ хооронд байх ёстой.');
+      return;
+    }
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onSaveProductCost(productId, Math.round(parsed));
+      setInlineCostEditId(null);
+      setInlineCostDraft('');
+      showToast('Өртөг үнэ шинэчлэгдлээ.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Өртөг үнэ хадгалахад алдаа гарлаа.');
     } finally {
       setBusyAction(false);
     }
@@ -1375,6 +1461,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const tabTitles: Record<AdminTab, string> = {
     overview: 'Борлуулалтын тойм',
+    profit: 'Ашиг ба Өртгийн шинжилгээ',
     transfers: 'Банкны шилжүүлгийн бүртгэл',
     inventory: 'Хувцас, Зураг ба Агуулах',
     content: 'Хуудасны текст ба Хэмжээ',
@@ -1389,6 +1476,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     badge?: number;
   }> = [
     { id: 'overview', label: 'Ерөнхий тойм', icon: BarChart3 },
+    { id: 'profit', label: 'Ашиг & Өртөг', icon: Wallet },
     {
       id: 'transfers',
       label: 'Банкны шилжүүлэг',
@@ -2154,6 +2242,448 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </table>
                   </div>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* PROFIT & COST ANALYTICS TAB */}
+          {activeTab === 'profit' && (
+            <div className="space-y-6">
+              {/* Top Controls: Date range & order scope */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className={`flex flex-wrap gap-1 rounded-lg border p-1 ${t.panel}`}>
+                  {(
+                    [
+                      ['today', 'Өнөөдөр'],
+                      ['7d', '7 хоног'],
+                      ['30d', '30 хоног'],
+                      ['month', 'Энэ сар'],
+                      ['all', 'Бүх цаг'],
+                    ] as const
+                  ).map(([presetId, presetLabel]) => (
+                    <button
+                      key={presetId}
+                      type="button"
+                      onClick={() => setDateRange(presetId)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                        dateRange === presetId ? t.navActive : t.textMuted
+                      }`}
+                    >
+                      {presetLabel}
+                    </button>
+                  ))}
+                </div>
+
+                <div className={`flex gap-1 rounded-lg border p-1 ${t.panel}`}>
+                  <button
+                    type="button"
+                    onClick={() => setProfitVerifiedOnly(false)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                      !profitVerifiedOnly ? t.navActive : t.textMuted
+                    }`}
+                  >
+                    Бүх идэвхтэй
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProfitVerifiedOnly(true)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                      profitVerifiedOnly ? t.navActive : t.textMuted
+                    }`}
+                  >
+                    Зөвхөн баталгаажсан
+                  </button>
+                </div>
+              </div>
+
+              {/* Missing Cost Warning */}
+              {(profitMetrics.missingCostProductCount > 0 || profitMetrics.missingCostUnits > 0) && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                    calmLight
+                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                      : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {profitMetrics.missingCostProductCount} загварт өртөг үнэ оруулаагүй байна
+                      {profitMetrics.missingCostUnits > 0
+                        ? ` (өртөггүй зарагдсан ${profitMetrics.missingCostUnits} ш — ${formatCurrency(
+                            profitMetrics.untrackedRevenue
+                          )} борлуулалт ашгийн тооцооноос тусгаарласан)`
+                        : ''}.
+                    </span>
+                  </div>
+                  <span className="font-medium opacity-90">
+                    Доорх хүснэгтээс шууд оруулах боломжтой
+                  </span>
+                </div>
+              )}
+
+              {/* Primary Realized Profit KPI Cards */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <div className={`rounded-xl border p-5 ${t.card}`}>
+                  <p className={`text-xs font-medium ${t.textMuted}`}>
+                    Цэвэр борлуулалт (Хүргэлтгүй)
+                  </p>
+                  <p className={`font-mono-data mt-2 text-2xl font-semibold ${t.textPrimary}`}>
+                    {formatCurrency(profitMetrics.netRevenue)}
+                  </p>
+                  <p className={`mt-1 text-xs ${t.textFaint}`}>
+                    {profitMetrics.totalOrders} захиалга
+                    {profitMetrics.totalDiscounts > 0
+                      ? ` · Хямдрал -${formatCurrency(profitMetrics.totalDiscounts)}`
+                      : ''}
+                  </p>
+                </div>
+
+                <div className={`rounded-xl border p-5 ${t.card}`}>
+                  <p className={`text-xs font-medium ${t.textMuted}`}>Нийт өртөг (Зарагдсан)</p>
+                  <p className={`font-mono-data mt-2 text-2xl font-semibold ${t.textPrimary}`}>
+                    {formatCurrency(profitMetrics.totalCost)}
+                  </p>
+                  <p className={`mt-1 text-xs ${t.textFaint}`}>
+                    Өртөгтэй орлого: {formatCurrency(profitMetrics.trackedRevenue)}
+                  </p>
+                </div>
+
+                <div className={`rounded-xl border p-5 ${t.card}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={`text-xs font-medium ${t.textMuted}`}>Цэвэр ашиг</p>
+                    <Lock className={`h-3.5 w-3.5 ${t.textFaint}`} aria-hidden="true" />
+                  </div>
+                  <p
+                    className={`font-mono-data mt-2 text-2xl font-semibold ${
+                      profitMetrics.grossProfit >= 0
+                        ? calmLight
+                          ? 'text-emerald-700'
+                          : 'text-emerald-300'
+                        : calmLight
+                        ? 'text-rose-700'
+                        : 'text-rose-300'
+                    }`}
+                  >
+                    {profitMetrics.grossProfit >= 0 ? '+' : ''}
+                    {formatCurrency(profitMetrics.grossProfit)}
+                  </p>
+                  <p className={`mt-1 text-xs ${t.textFaint}`}>
+                    Зөвхөн админд харагдана
+                  </p>
+                </div>
+
+                <div className={`rounded-xl border p-5 ${t.card}`}>
+                  <p className={`text-xs font-medium ${t.textMuted}`}>Ашгийн хувь (Маржин)</p>
+                  <p
+                    className={`font-mono-data mt-2 text-2xl font-semibold ${
+                      profitMetrics.marginPct >= 0
+                        ? calmLight
+                          ? 'text-[#554DC2]'
+                          : 'text-[#A8A3F5]'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {profitMetrics.marginPct.toFixed(1)}%
+                  </p>
+                  <p className={`mt-1 text-xs ${t.textFaint}`}>
+                    Өртөг оруулсан борлуулалтад
+                  </p>
+                </div>
+              </div>
+
+              {/* Cost vs Profit Ratio Bar + Inventory Potential Profit */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                <div className={`rounded-xl border p-5 lg:col-span-5 ${t.card}`}>
+                  <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                    Орлогын бүтэц (Өртөг ба Ашиг)
+                  </h3>
+                  <p className={`mt-1 text-xs ${t.textMuted}`}>
+                    Өртөг бүртгэлтэй {formatCurrency(profitMetrics.trackedRevenue)} борлуулалтын хуваарилалт
+                  </p>
+                  {(() => {
+                    const base = Math.max(profitMetrics.trackedRevenue, profitMetrics.totalCost, 1);
+                    const costPct =
+                      profitMetrics.trackedRevenue > 0
+                        ? Math.min(100, Math.round((profitMetrics.totalCost / base) * 100))
+                        : 0;
+                    const profitPct =
+                      profitMetrics.grossProfit > 0
+                        ? Math.min(100 - costPct, Math.round((profitMetrics.grossProfit / base) * 100))
+                        : 0;
+                    return (
+                      <div className="mt-4 space-y-3">
+                        <div
+                          className={`flex h-4 w-full overflow-hidden rounded-full ${
+                            calmLight ? 'bg-[#E9ECF4]' : 'bg-[#232737]'
+                          }`}
+                        >
+                          <div
+                            className="h-full bg-[#6F68D8] transition-all"
+                            style={{ width: `${costPct}%` }}
+                          />
+                          <div
+                            className="h-full bg-emerald-400 transition-all"
+                            style={{ width: `${profitPct}%` }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className={`inline-flex items-center gap-1.5 ${t.textMuted}`}>
+                            <span className="h-2.5 w-2.5 rounded-full bg-[#6F68D8]" />
+                            Өртөг: <strong className="font-mono-data">{costPct}%</strong>
+                          </span>
+                          <span className={`inline-flex items-center gap-1.5 ${t.textMuted}`}>
+                            <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
+                            Ашиг:{' '}
+                            <strong className="font-mono-data">
+                              {profitMetrics.marginPct.toFixed(1)}%
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <div className={`rounded-xl border p-5 lg:col-span-7 ${t.card}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                      Агуулахын хүлээгдэж буй ашиг
+                    </h3>
+                    <span className={`text-[11px] ${t.textFaint}`}>
+                      {profitMetrics.inventoryTrackedProducts}/{products.length} загвар өртөгтэй
+                    </span>
+                  </div>
+                  <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className={`rounded-lg border p-3.5 ${t.subCard}`}>
+                      <p className={`text-[11px] ${t.textMuted}`}>Зарах нийт үнэ</p>
+                      <p className={`font-mono-data mt-1 text-base font-semibold ${t.textPrimary}`}>
+                        {formatCurrency(profitMetrics.inventorySellingValue)}
+                      </p>
+                    </div>
+                    <div className={`rounded-lg border p-3.5 ${t.subCard}`}>
+                      <p className={`text-[11px] ${t.textMuted}`}>Үлдэгдлийн өртөг</p>
+                      <p className={`font-mono-data mt-1 text-base font-semibold ${t.textPrimary}`}>
+                        {formatCurrency(profitMetrics.inventoryCostValue)}
+                      </p>
+                    </div>
+                    <div className={`rounded-lg border p-3.5 ${t.subCard}`}>
+                      <p className={`text-[11px] ${t.textMuted}`}>Боломжит цэвэр ашиг</p>
+                      <p
+                        className={`font-mono-data mt-1 text-base font-semibold ${
+                          profitMetrics.inventoryPotentialProfit >= 0
+                            ? calmLight
+                              ? 'text-emerald-700'
+                              : 'text-emerald-300'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {profitMetrics.inventoryPotentialProfit >= 0 ? '+' : ''}
+                        {formatCurrency(profitMetrics.inventoryPotentialProfit)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Per-Product Profit Breakdown Table */}
+              <div className={`overflow-x-auto rounded-xl border ${t.card}`}>
+                <div className={`flex flex-wrap items-center justify-between gap-2 border-b px-5 py-4 ${t.borderSoft}`}>
+                  <div>
+                    <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                      Загвар бүрийн ашиг ба өртөг
+                    </h3>
+                    <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                      Өртөг үнэ дээр дарж шууд засварлах боломжтой. Худалдан авагчдад харагдахгүй.
+                    </p>
+                  </div>
+                </div>
+                <table className="w-full text-left text-[13px]">
+                  <thead>
+                    <tr className={`border-b ${t.borderSoft} ${t.tableHead}`}>
+                      <th className="px-4 py-3 font-medium">Загвар</th>
+                      <th className="px-4 py-3 text-right font-medium">Зарах үнэ</th>
+                      <th className="px-4 py-3 text-right font-medium">Өртөг үнэ</th>
+                      <th className="px-4 py-3 text-right font-medium">Нэгж ашиг</th>
+                      <th className="px-4 py-3 text-right font-medium">Зарагдсан</th>
+                      <th className="px-4 py-3 text-right font-medium">Нийт орлого</th>
+                      <th className="px-4 py-3 text-right font-medium">Олсон ашиг</th>
+                      <th className="px-4 py-3 text-right font-medium">Үлдэгдлийн ашиг</th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${t.divide}`}>
+                    {profitMetrics.byProduct.map((row) => {
+                      const isEditingCost = inlineCostEditId === row.productId;
+                      return (
+                        <tr key={row.productId} className={t.rowHover}>
+                          <td className="px-4 py-3">
+                            <p className={`font-medium ${t.textPrimary}`}>{row.name}</p>
+                            <p className={`text-[11px] ${t.textFaint}`}>
+                              {row.sku} ·{' '}
+                              {getCategoryLabel(row.category, contentForm, activeCategories)}
+                            </p>
+                          </td>
+                          <td className={`font-mono-data px-4 py-3 text-right ${t.textPrimary}`}>
+                            {formatCurrency(row.sellingPrice)}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {isEditingCost ? (
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  autoFocus
+                                  aria-label={`${row.name} өртөг үнэ`}
+                                  value={inlineCostDraft}
+                                  onChange={(e) => setInlineCostDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      void handleSaveInlineCost(row.productId);
+                                    } else if (e.key === 'Escape') {
+                                      setInlineCostEditId(null);
+                                      setInlineCostDraft('');
+                                    }
+                                  }}
+                                  className={`font-mono-data w-24 rounded-md border px-2 py-1 text-right text-xs ${t.input}`}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busyAction}
+                                  onClick={() => void handleSaveInlineCost(row.productId)}
+                                  aria-label="Хадгалах"
+                                  className={`rounded-md p-1.5 cursor-pointer ${t.btnPrimary}`}
+                                >
+                                  <Check className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setInlineCostEditId(null);
+                                    setInlineCostDraft('');
+                                  }}
+                                  aria-label="Болих"
+                                  className={`rounded-md p-1.5 cursor-pointer ${t.btnSecondary}`}
+                                >
+                                  <X className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInlineCostEditId(row.productId);
+                                  setInlineCostDraft(
+                                    row.costPrice !== null ? String(row.costPrice) : ''
+                                  );
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-mono-data cursor-pointer ${
+                                  row.costPrice !== null
+                                    ? t.btnSecondary
+                                    : calmLight
+                                    ? 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                    : 'border border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                                }`}
+                              >
+                                {row.costPrice !== null ? (
+                                  <>
+                                    <span>{formatCurrency(row.costPrice)}</span>
+                                    <Edit3 className="h-3 w-3 opacity-70" aria-hidden="true" />
+                                  </>
+                                ) : (
+                                  <span>+ Оруулах</span>
+                                )}
+                              </button>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {row.unitProfit !== null ? (
+                              <div className="font-mono-data">
+                                <p
+                                  className={`font-semibold ${
+                                    row.unitProfit >= 0
+                                      ? calmLight
+                                        ? 'text-emerald-700'
+                                        : 'text-emerald-300'
+                                      : 'text-rose-400'
+                                  }`}
+                                >
+                                  {row.unitProfit >= 0 ? '+' : ''}
+                                  {formatCurrency(row.unitProfit)}
+                                </p>
+                                <p className={`text-[11px] ${t.textFaint}`}>
+                                  {row.marginPct?.toFixed(1)}%
+                                </p>
+                              </div>
+                            ) : (
+                              <span className={`text-xs ${t.textFaint}`}>—</span>
+                            )}
+                          </td>
+                          <td className={`font-mono-data px-4 py-3 text-right ${t.textPrimary}`}>
+                            {row.unitsSold} ш
+                          </td>
+                          <td className={`font-mono-data px-4 py-3 text-right ${t.textPrimary}`}>
+                            {formatCurrency(row.netRevenue)}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {row.unitsSold > 0 && row.costPrice !== null ? (
+                              <div className="font-mono-data">
+                                <p
+                                  className={`font-semibold ${
+                                    row.realizedProfit >= 0
+                                      ? calmLight
+                                        ? 'text-emerald-700'
+                                        : 'text-emerald-300'
+                                      : 'text-rose-400'
+                                  }`}
+                                >
+                                  {row.realizedProfit >= 0 ? '+' : ''}
+                                  {formatCurrency(row.realizedProfit)}
+                                </p>
+                                {row.realizedMarginPct !== null && (
+                                  <p className={`text-[11px] ${t.textFaint}`}>
+                                    {row.realizedMarginPct.toFixed(1)}%
+                                  </p>
+                                )}
+                              </div>
+                            ) : row.hasMissingCostSale ? (
+                              <span className="text-[11px] text-amber-400">Өртөггүй</span>
+                            ) : (
+                              <span className={`text-xs ${t.textFaint}`}>—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {row.potentialProfit !== null ? (
+                              <div className="font-mono-data">
+                                <p
+                                  className={
+                                    row.potentialProfit >= 0
+                                      ? calmLight
+                                        ? 'text-emerald-700'
+                                        : 'text-emerald-300'
+                                      : 'text-rose-400'
+                                  }
+                                >
+                                  {row.potentialProfit >= 0 ? '+' : ''}
+                                  {formatCurrency(row.potentialProfit)}
+                                </p>
+                                <p className={`text-[11px] ${t.textFaint}`}>{row.stock} ш</p>
+                              </div>
+                            ) : (
+                              <span className={`text-xs ${t.textFaint}`}>{row.stock} ш</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {profitMetrics.byProduct.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className={`px-4 py-10 text-center text-xs ${t.textMuted}`}>
+                          Бүртгэлтэй загвар алга байна.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}
@@ -3321,7 +3851,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                     <div>
                       <label htmlFor="pd-price" className={`block text-xs font-medium ${t.textMuted}`}>
-                        Үнэ (₮ / MNT)
+                        Зарах үнэ (₮ / MNT)
                       </label>
                       <input
                         id="pd-price"
@@ -3331,6 +3861,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         onChange={(e) => setProductDraft((d) => ({ ...d, price: e.target.value }))}
                         className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
                       />
+                    </div>
+                    <div>
+                      <label htmlFor="pd-cost-price" className={`flex items-center gap-1 text-xs font-medium ${t.textMuted}`}>
+                        <Lock className="h-3 w-3 opacity-70" aria-hidden="true" />
+                        <span>Өөрийн үнэ / Өртөг (₮)</span>
+                      </label>
+                      <input
+                        id="pd-cost-price"
+                        type="number"
+                        min="0"
+                        placeholder="Жишээ: 150000"
+                        value={productDraft.costPrice}
+                        onChange={(e) =>
+                          setProductDraft((d) => ({ ...d, costPrice: e.target.value }))
+                        }
+                        className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      />
+                    </div>
+                    <div
+                      className={`flex flex-col justify-center rounded-lg border px-3 py-2 ${
+                        draftUnitProfit.unitProfit === null
+                          ? t.subCard
+                          : draftUnitProfit.unitProfit >= 0
+                          ? calmLight
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                            : 'border-emerald-500/30 bg-emerald-950/35 text-emerald-200'
+                          : calmLight
+                          ? 'border-rose-300 bg-rose-50 text-rose-900'
+                          : 'border-rose-500/30 bg-rose-950/35 text-rose-200'
+                      }`}
+                    >
+                      <p className={`text-[10px] font-medium ${t.textMuted}`}>
+                        Нэгж ашиг (Зөвхөн админд)
+                      </p>
+                      {draftUnitProfit.unitProfit !== null ? (
+                        <div className="mt-0.5 flex items-baseline justify-between gap-2 font-mono-data">
+                          <span className="text-sm font-semibold">
+                            {draftUnitProfit.unitProfit >= 0 ? '+' : ''}
+                            {formatCurrency(draftUnitProfit.unitProfit)}
+                          </span>
+                          <span className="text-[11px] opacity-85">
+                            {draftUnitProfit.marginPct?.toFixed(1)}%
+                          </span>
+                        </div>
+                      ) : (
+                        <p className={`mt-0.5 text-[11px] ${t.textFaint}`}>
+                          Өртөг оруулбал автоматаар бодно
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label htmlFor="pd-stock" className={`block text-xs font-medium ${t.textMuted}`}>
@@ -3353,7 +3932,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs opacity-75 ${t.input}`}
                       />
                     </div>
-                    <div>
+                    <div className="sm:col-span-2">
                       <label htmlFor="pd-sizes" className={`block text-xs font-medium ${t.textMuted}`}>
                         Хэмжээнүүд (таслалаар)
                       </label>
@@ -4080,7 +4659,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                setProductDraft(draftFromProduct(product));
+                                setProductDraft(draftFromProduct(product, productCosts[product.id]));
                                 setPrevPrimaryImageUrl(null);
                                 setPrimaryUrlInput('');
                                 setGalleryUrlInput('');
@@ -4222,8 +4801,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <td className={`px-4 py-3 text-xs ${t.textMuted}`}>
                             {getCategoryLabel(product.category, contentForm, activeCategories)}
                           </td>
-                          <td className={`font-mono-data px-4 py-3 text-right ${t.textPrimary}`}>
-                            {formatCurrency(product.price)}
+                          <td className="font-mono-data px-4 py-3 text-right">
+                            <p className={t.textPrimary}>{formatCurrency(product.price)}</p>
+                            {(() => {
+                              const unit = computeUnitProfit(product.price, productCosts[product.id]);
+                              if (unit.costPrice === null || unit.unitProfit === null) return null;
+                              return (
+                                <p
+                                  className={`mt-0.5 text-[10px] ${
+                                    unit.unitProfit >= 0
+                                      ? calmLight
+                                        ? 'text-emerald-700'
+                                        : 'text-emerald-300/90'
+                                      : 'text-rose-400'
+                                  }`}
+                                >
+                                  Өртөг {formatCurrency(unit.costPrice)} ·{' '}
+                                  {unit.unitProfit >= 0 ? '+' : ''}
+                                  {formatCurrency(unit.unitProfit)} ({unit.marginPct?.toFixed(0)}%)
+                                </p>
+                              );
+                            })()}
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="flex flex-col items-end gap-1">
@@ -4285,7 +4883,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setProductDraft(draftFromProduct(product));
+                                  setProductDraft(draftFromProduct(product, productCosts[product.id]));
                                   setPrevPrimaryImageUrl(null);
                                   setPrimaryUrlInput('');
                                   setGalleryUrlInput('');

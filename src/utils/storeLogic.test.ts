@@ -12,6 +12,7 @@ import {
   computeCustomerOrderHistory,
   computeDropCountdown,
   computePeriodComparison,
+  computeProfitMetrics,
   computePromoUsageFromOrders,
   computeRevenueTrendSeries,
   computeSalesMetrics,
@@ -19,6 +20,7 @@ import {
   computeStatusFunnelStats,
   computeTopProducts,
   computeTotalStockFromSizes,
+  computeUnitProfit,
   createDeletedCustomTextSnapshot,
   createDeletedFieldSnapshot,
   datetimeLocalInputToIso,
@@ -1860,6 +1862,155 @@ test('sortProductsByOption orders products by price, createdAt timestamps, and d
     ['d-0', 'd-1', 'd-2']
   );
 });
+
+test('computeUnitProfit computes profit, loss, zero price, and missing cost accurately', () => {
+  assert.deepEqual(computeUnitProfit(290000, 150000), {
+    sellingPrice: 290000,
+    costPrice: 150000,
+    unitProfit: 140000,
+    marginPct: 48.3,
+  });
+  assert.deepEqual(computeUnitProfit(100000, 130000), {
+    sellingPrice: 100000,
+    costPrice: 130000,
+    unitProfit: -30000,
+    marginPct: -30,
+  });
+  assert.deepEqual(computeUnitProfit(200000, undefined), {
+    sellingPrice: 200000,
+    costPrice: null,
+    unitProfit: null,
+    marginPct: null,
+  });
+  assert.deepEqual(computeUnitProfit(0, 0), {
+    sellingPrice: 0,
+    costPrice: 0,
+    unitProfit: 0,
+    marginPct: 0,
+  });
+});
+
+test('computeProfitMetrics handles discounts, missing costs, cancelled exclusion, verifiedOnly, and stock profit', () => {
+  const baseProd = {
+    description: 'Heavy piece',
+    fabricSpec: '500 GSM',
+    motifType: 'spike' as const,
+    garmentType: 'hoodie' as const,
+    sizes: ['M', 'L'],
+    active: true,
+  };
+  const products: Product[] = [
+    { ...baseProd, id: 'p-1', sku: 'ZYV-H1', name: 'Hoodie One', category: 'Hoodies', price: 200000, stock: 10 },
+    { ...baseProd, id: 'p-2', sku: 'ZYV-T1', name: 'Tee One', category: 'Tees', price: 100000, stock: 5 },
+    { ...baseProd, id: 'p-3', sku: 'ZYV-C1', name: 'Cap Unpriced', category: 'Accessories', price: 50000, stock: 4 },
+  ];
+  const costs = {
+    'p-1': 110000,
+    'p-2': 60000,
+  };
+  const now = Date.now();
+  const orders: Order[] = [
+    {
+      id: 'o-1',
+      orderNumber: 'ZYV-1001',
+      userId: 'u1',
+      customerName: 'A',
+      customerEmail: 'a@example.com',
+      customerPhone: '99112233',
+      shippingAddress: 'UB',
+      city: 'UB',
+      postalCode: '',
+      items: [
+        { productId: 'p-1', sku: 'ZYV-H1', name: 'Hoodie One', category: 'Hoodies', size: 'L', unitPrice: 200000, quantity: 2 },
+        { productId: 'p-2', sku: 'ZYV-T1', name: 'Tee One', category: 'Tees', size: 'M', unitPrice: 100000, quantity: 1 },
+      ],
+      itemsCount: 3,
+      subtotal: 500000,
+      discountAmount: 50000, // 10% proportional discount
+      shippingFee: 10000,
+      total: 460000,
+      paymentMethod: 'bank_transfer',
+      bankTransferRef: 'A 99112233',
+      senderBankName: 'Khan',
+      senderAccountName: 'A',
+      status: 'verified',
+      createdAtMs: now,
+      updatedAtMs: now,
+    },
+    {
+      id: 'o-2',
+      orderNumber: 'ZYV-1002',
+      userId: 'u2',
+      customerName: 'B',
+      customerEmail: 'b@example.com',
+      customerPhone: '88112233',
+      shippingAddress: 'UB',
+      city: 'UB',
+      postalCode: '',
+      items: [
+        { productId: 'p-3', sku: 'ZYV-C1', name: 'Cap Unpriced', category: 'Accessories', size: 'OS', unitPrice: 50000, quantity: 2 },
+      ],
+      itemsCount: 2,
+      subtotal: 100000,
+      shippingFee: 0,
+      total: 100000,
+      paymentMethod: 'bank_transfer',
+      bankTransferRef: 'B 88112233',
+      senderBankName: 'Golomt',
+      senderAccountName: 'B',
+      status: 'pending_verification',
+      createdAtMs: now,
+      updatedAtMs: now,
+    },
+    {
+      id: 'o-3',
+      orderNumber: 'ZYV-1003',
+      userId: 'u3',
+      customerName: 'C',
+      customerEmail: 'c@example.com',
+      customerPhone: '77112233',
+      shippingAddress: 'UB',
+      city: 'UB',
+      postalCode: '',
+      items: [
+        { productId: 'p-1', sku: 'ZYV-H1', name: 'Hoodie One', category: 'Hoodies', size: 'M', unitPrice: 200000, quantity: 5 },
+      ],
+      itemsCount: 5,
+      subtotal: 1000000,
+      shippingFee: 0,
+      total: 1000000,
+      paymentMethod: 'bank_transfer',
+      bankTransferRef: 'C 77112233',
+      senderBankName: 'TDB',
+      senderAccountName: 'C',
+      status: 'cancelled',
+      createdAtMs: now,
+      updatedAtMs: now,
+    },
+  ];
+
+  const all = computeProfitMetrics(orders, products, costs);
+  assert.equal(all.totalOrders, 2); // cancelled excluded
+  assert.equal(all.netRevenue, 550000); // (500k - 50k) + 100k, shipping excluded
+  assert.equal(all.trackedRevenue, 450000); // o-1 discounted subtotal
+  assert.equal(all.untrackedRevenue, 100000); // o-2 missing cost
+  assert.equal(all.totalCost, 280000); // 2*110k + 1*60k
+  assert.equal(all.grossProfit, 170000); // 450k - 280k
+  assert.equal(all.marginPct, 37.8);
+  assert.equal(all.missingCostUnits, 2);
+  assert.equal(all.missingCostProductCount, 1);
+  assert.equal(all.inventorySellingValue, 2700000); // 10*200k + 5*100k + 4*50k
+  assert.equal(all.inventoryCostValue, 1400000); // 10*110k + 5*60k
+  assert.equal(all.inventoryPotentialProfit, 1100000); // 10*90k + 5*40k
+  assert.equal(all.inventoryTrackedProducts, 2);
+
+  const verifiedOnly = computeProfitMetrics(orders, products, costs, { verifiedOnly: true });
+  assert.equal(verifiedOnly.totalOrders, 1);
+  assert.equal(verifiedOnly.netRevenue, 450000);
+  assert.equal(verifiedOnly.untrackedRevenue, 0);
+  assert.equal(verifiedOnly.grossProfit, 170000);
+});
+
 
 
 

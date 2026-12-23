@@ -468,12 +468,33 @@
         }
       },
       "required": ["usedCount", "updatedAt"]
+    },
+    "ProductCost": {
+      "title": "ProductCost",
+      "description": "Admin-only private wholesale or production cost per product for profit and margin tracking. Stored separately from public /products documents.",
+      "type": "object",
+      "properties": {
+        "costPrice": {
+          "type": "number",
+          "description": "Unit cost price in MNT (0 to 50000000)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["costPrice", "updatedAt"]
     }
   },
   "firestore": {
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
       "description": "Publicly browsable streetwear catalog; admin-only writes."
+    },
+    "/productCosts/{productId}": {
+      "schema": { "$ref": "#/entities/ProductCost" },
+      "description": "Private admin-only unit cost prices keyed by productId; strictly admin read and write."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
