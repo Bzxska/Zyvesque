@@ -29,12 +29,14 @@ import {
   deleteOrderAdmin,
   deleteProductAdmin,
   removeAdminUserAdmin,
+  resetPromoUsageAdmin,
   seedCatalogToFirestore,
   signInWithGoogle,
   signOutUser,
   subscribeAdminsAdmin,
   subscribeAllOrdersAdmin,
   subscribeProducts,
+  subscribePromoUsageAdmin,
   subscribeStoreConfig,
   subscribeUserOrders,
   updateOrderStatusAdmin,
@@ -59,12 +61,17 @@ import type {
 import {
   filterProducts,
   getFirstAvailableSize,
+  getNextProductReleaseMs,
   getSizeStock,
   hasVisibleText,
+  isProductReleased,
+  loadPersistedCart,
   mergeSiteContent,
   recommendSize,
+  reconcileCartWithCatalog,
   resolveStoreCategories,
   resolveStoreSizeCharts,
+  savePersistedCart,
 } from './utils/storeLogic';
 
 function isAdminLocation(): boolean {
@@ -98,6 +105,8 @@ export default function App() {
 
   // Storefront data
   const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
+  const [productsSynced, setProductsSynced] = useState(false);
+  const [dropClockMs, setDropClockMs] = useState(() => Date.now());
   const [storeConfig, setStoreConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
   const [selectedCategory, setSelectedCategory] = useState<'All' | ProductCategory>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -107,8 +116,8 @@ export default function App() {
   const [heightCm, setHeightCm] = useState(175);
   const [weightKg, setWeightKg] = useState(70);
 
-  // Cart & Modals
-  const [cart, setCart] = useState<CartItem[]>([]);
+  // Cart & Modals (persisted to localStorage)
+  const [cart, setCart] = useState<CartItem[]>(() => loadPersistedCart());
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isTrackerOpen, setIsTrackerOpen] = useState(false);
   const [bagToast, setBagToast] = useState<string | null>(null);
@@ -117,6 +126,7 @@ export default function App() {
   const [userOrders, setUserOrders] = useState<Order[]>([]);
   const [adminOrders, setAdminOrders] = useState<Order[]>([]);
   const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
+  const [promoUsage, setPromoUsage] = useState<Record<string, number>>({});
   const [localSessionOrders, setLocalSessionOrders] = useState<Order[]>([]);
 
   useEffect(() => {
@@ -148,8 +158,14 @@ export default function App() {
   // Public catalog & bank config listeners
   useEffect(() => {
     const unsubProducts = subscribeProducts(
-      (list) => setProducts(list),
-      () => setProducts(SEED_PRODUCTS)
+      (list) => {
+        setProducts(list);
+        setProductsSynced(true);
+      },
+      () => {
+        setProducts(SEED_PRODUCTS);
+        setProductsSynced(true);
+      }
     );
     const unsubConfig = subscribeStoreConfig(
       (cfg) => setStoreConfig(cfg),
@@ -160,6 +176,55 @@ export default function App() {
       unsubConfig();
     };
   }, []);
+
+  // Scheduled drop auto-unlock timer (triggers exact instant releaseAt passes)
+  useEffect(() => {
+    const nextReleaseMs = getNextProductReleaseMs(products, dropClockMs);
+    let timerId: number | undefined;
+    if (nextReleaseMs !== null) {
+      const delay = Math.min(Math.max(500, nextReleaseMs - Date.now() + 250), 2_147_483_647);
+      timerId = window.setTimeout(() => {
+        setDropClockMs(Date.now());
+      }, delay);
+    }
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        setDropClockMs(Date.now());
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [products, dropClockMs]);
+
+  // Persist shopping cart to localStorage across refreshes and bank-app switches
+  useEffect(() => {
+    savePersistedCart(cart);
+  }, [cart]);
+
+  // Reconcile persisted cart against live catalog stock, prices, and release status
+  useEffect(() => {
+    if (!productsSynced) return;
+    setCart((prev) => {
+      if (prev.length === 0) return prev;
+      const next = reconcileCartWithCatalog(prev, products, dropClockMs);
+      if (next.length === prev.length) {
+        const unchanged = next.every(
+          (item, idx) =>
+            item.productId === prev[idx].productId &&
+            item.size === prev[idx].size &&
+            item.quantity === prev[idx].quantity &&
+            item.unitPrice === prev[idx].unitPrice &&
+            item.name === prev[idx].name &&
+            item.imageUrl === prev[idx].imageUrl
+        );
+        if (unchanged) return prev;
+      }
+      return next;
+    });
+  }, [products, productsSynced, dropClockMs]);
 
   // Authenticated customer orders listener
   useEffect(() => {
@@ -175,11 +240,12 @@ export default function App() {
     return () => unsub();
   }, [authReady, user]);
 
-  // Authenticated admin listeners (all orders + delegated admins)
+  // Authenticated admin listeners (all orders + delegated admins + promo usage)
   useEffect(() => {
     if (!authReady || !user || !isAdmin) {
       setAdminOrders([]);
       setAdminUsers([]);
+      setPromoUsage({});
       return;
     }
     const unsubOrders = subscribeAllOrdersAdmin(
@@ -190,9 +256,14 @@ export default function App() {
       (list) => setAdminUsers(list),
       () => setAdminUsers([])
     );
+    const unsubPromoUsage = subscribePromoUsageAdmin(
+      (usage) => setPromoUsage(usage),
+      () => setPromoUsage({})
+    );
     return () => {
       unsubOrders();
       unsubAdmins();
+      unsubPromoUsage();
     };
   }, [authReady, user, isAdmin]);
 
@@ -255,13 +326,19 @@ export default function App() {
     [heightCm, weightKg, storeConfig]
   );
 
+  const releasedActiveProducts = useMemo(
+    () => products.filter((p) => p.active && isProductReleased(p, dropClockMs)),
+    [products, dropClockMs]
+  );
+
   const visibleProducts = useMemo(
     () =>
       filterProducts(products, {
         category: selectedCategory,
         query: searchQuery,
+        nowMs: dropClockMs,
       }),
-    [products, selectedCategory, searchQuery]
+    [products, selectedCategory, searchQuery, dropClockMs]
   );
 
   const cartCount = useMemo(
@@ -468,6 +545,7 @@ export default function App() {
         products={products}
         storeConfig={storeConfig}
         adminUsers={adminUsers}
+        promoUsage={promoUsage}
         onSignInGoogle={handleSignInGoogle}
         onSignOut={signOutUser}
         onBackToStore={() => {
@@ -481,6 +559,7 @@ export default function App() {
         onDeleteProduct={deleteProductAdmin}
         onSeedCatalog={seedCatalogToFirestore}
         onUpdateStoreConfig={handleAdminUpdateStoreConfig}
+        onResetPromoUsage={resetPromoUsageAdmin}
         onAddAdminUser={addAdminUserAdmin}
         onRemoveAdminUser={removeAdminUserAdmin}
       />
@@ -499,7 +578,7 @@ export default function App() {
     >
       <StorefrontShell
         view={view}
-        products={products}
+        products={releasedActiveProducts}
         visibleProducts={visibleProducts}
         storeConfig={storeConfig}
         storeCategories={storeCategories}

@@ -28,6 +28,7 @@ import {
   validatePromoCode,
   validateStructuredDeliveryAddress,
 } from '../utils/storeLogic';
+import { getPromoUsageCount } from '../services/firestoreService';
 import { MotifRenderer } from './ChromeMotifs';
 
 interface CartDrawerProps {
@@ -69,6 +70,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [promoInput, setPromoInput] = useState('');
   const [appliedPromoCode, setAppliedPromoCode] = useState<string | undefined>(undefined);
   const [promoFeedback, setPromoFeedback] = useState<string | null>(null);
+  const [promoUsageCounts, setPromoUsageCounts] = useState<Record<string, number>>({});
+  const [checkingPromo, setCheckingPromo] = useState(false);
 
   const [form, setForm] = useState<CheckoutFormInput>({
     customerName: '',
@@ -95,7 +98,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const totals = calculateOrderSummary(cart, storeConfig, appliedPromoCode);
+  const totals = calculateOrderSummary(cart, storeConfig, appliedPromoCode, {
+    usageCounts: promoUsageCounts,
+  });
   const activePromoConfigured = (storeConfig.promoCodes ?? []).some((p) => p.active);
 
   const getItemMaxStock = (item: CartItem): number | null => {
@@ -104,9 +109,28 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     return getSizeStock(product, item.size);
   };
 
-  const handleApplyPromo = () => {
+  const handleApplyPromo = async () => {
+    const normalized = promoInput.trim().toUpperCase();
     const subtotal = calculateSubtotal(cart);
-    const check = validatePromoCode(promoInput, subtotal, storeConfig.promoCodes);
+    const matched = (storeConfig.promoCodes ?? []).find(
+      (p) => p.code.trim().toUpperCase() === normalized
+    );
+
+    let nextUsageCounts = promoUsageCounts;
+    if (matched && matched.active && typeof matched.maxUses === 'number' && matched.maxUses > 0) {
+      setCheckingPromo(true);
+      try {
+        const liveUsed = await getPromoUsageCount(matched.code);
+        nextUsageCounts = { ...promoUsageCounts, [matched.code.toUpperCase()]: liveUsed };
+        setPromoUsageCounts(nextUsageCounts);
+      } finally {
+        setCheckingPromo(false);
+      }
+    }
+
+    const check = validatePromoCode(promoInput, subtotal, storeConfig.promoCodes, {
+      usageCounts: nextUsageCounts,
+    });
     if (!check.valid || !check.promo) {
       setPromoFeedback(check.error ?? 'Промо код хүчингүй байна.');
       return;
@@ -191,6 +215,30 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
     setSubmitting(true);
     try {
+      if (appliedPromoCode) {
+        const liveUsed = await getPromoUsageCount(appliedPromoCode);
+        const refreshedCounts = {
+          ...promoUsageCounts,
+          [appliedPromoCode.toUpperCase()]: liveUsed,
+        };
+        setPromoUsageCounts(refreshedCounts);
+        const recheck = validatePromoCode(
+          appliedPromoCode,
+          calculateSubtotal(cart),
+          storeConfig.promoCodes,
+          { usageCounts: refreshedCounts }
+        );
+        if (!recheck.valid) {
+          setAppliedPromoCode(undefined);
+          setPromoFeedback(recheck.error ?? 'Промо код хүчингүй болсон байна.');
+          setSubmitError(
+            `${recheck.error ?? 'Промо код хүчингүй болсон байна.'} Шинэчлэгдсэн дүнгээ шалгаад дахин илгээнэ үү.`
+          );
+          setSubmitting(false);
+          return;
+        }
+      }
+
       const order = await onSubmitOrder(preparedForm);
       setConfirmedOrder(order);
       setConfirmedMemoIdentity(false);
@@ -1020,10 +1068,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={handleApplyPromo}
-                        className="rounded border border-[rgba(132,124,250,0.3)] bg-[#100F28] px-3 py-1.5 text-xs font-medium text-[#C6C0FF] hover:border-[#8E82FA] hover:text-white cursor-pointer"
+                        disabled={checkingPromo}
+                        onClick={() => void handleApplyPromo()}
+                        className="rounded border border-[rgba(132,124,250,0.3)] bg-[#100F28] px-3 py-1.5 text-xs font-medium text-[#C6C0FF] hover:border-[#8E82FA] hover:text-white disabled:opacity-50 cursor-pointer"
                       >
-                        Хэрэглэх
+                        {checkingPromo ? 'Шалгаж байна...' : 'Хэрэглэх'}
                       </button>
                     </div>
                     {(promoFeedback || totals.promoError) && (

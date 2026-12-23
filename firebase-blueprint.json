@@ -88,6 +88,12 @@
           "type": "object",
           "description": "Optional per-product custom size chart measurements and height/weight ranges overriding category defaults."
         },
+        "releaseAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Optional ISO-8601 scheduled release timestamp when the drop item automatically unlocks on the storefront."
+        },
         "active": {
           "type": "boolean",
           "description": "Whether the product is live on the storefront."
@@ -333,7 +339,7 @@
         },
         "promoCodes": {
           "type": "array",
-          "description": "Configurable discount promo codes (max 20)."
+          "description": "Configurable discount promo codes (max 20) with optional expiresAt ISO timestamp and maxUses limit."
         },
         "sizeCharts": {
           "type": "object",
@@ -445,6 +451,23 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PromoUsage": {
+      "title": "PromoUsage",
+      "description": "Redemption counter per promo code used to enforce maxUses limits during guest and signed-in checkout.",
+      "type": "object",
+      "properties": {
+        "usedCount": {
+          "type": "number",
+          "description": "Total number of times this promo code has been redeemed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest redemption or admin reset."
+        }
+      },
+      "required": ["usedCount", "updatedAt"]
     }
   },
   "firestore": {
@@ -459,6 +482,10 @@
     "/orderStatus/{lookupId}": {
       "schema": { "$ref": "#/entities/OrderStatusLookup" },
       "description": "PII-free order status lookup keyed by hashed orderNumber + phone; direct get only (no list), guest create as pending_verification, admin-only status updates and deletes."
+    },
+    "/promoUsage/{promoCode}": {
+      "schema": { "$ref": "#/entities/PromoUsage" },
+      "description": "Live promo code redemption counters; direct get for checkout validation, atomic +1 increment on order checkout, admin list/reset/delete."
     },
     "/storeConfig/{configId}": {
       "schema": { "$ref": "#/entities/StoreConfig" },

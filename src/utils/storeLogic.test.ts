@@ -12,6 +12,7 @@ import {
   computeCustomerOrderHistory,
   computeDropCountdown,
   computePeriodComparison,
+  computePromoUsageFromOrders,
   computeRevenueTrendSeries,
   computeSalesMetrics,
   computeSizeDemandStats,
@@ -31,6 +32,7 @@ import {
   getFeaturedProducts,
   getFirstAvailableSize,
   getLowStockSizes,
+  getNextProductReleaseMs,
   getOrderStatusLabel,
   getSizeStock,
   getTotalProductStock,
@@ -39,6 +41,10 @@ import {
   isDropBannerActive,
   isOwnerEmail,
   isProductOutOfStock,
+  isProductReleased,
+  isProductScheduled,
+  isPromoExpired,
+  isPromoUsageExhausted,
   isoToDatetimeLocalInput,
   matchesOrderLookup,
   matchesOrderPhone,
@@ -48,6 +54,7 @@ import {
   ordersToCsv,
   recommendSize,
   recommendSizeForProduct,
+  reconcileCartWithCatalog,
   resolveProductSizeChart,
   resolveStoreCategories,
   resolveStoreSizeCharts,
@@ -1526,5 +1533,277 @@ test('cross-device order lookup helpers normalize inputs, build zero-PII summari
   ]);
   assert.deepEqual(buildOrderItemsSummary([]), ['1x Zyvesque Захиалга']);
 });
+
+test('scheduled drop auto-unlock hides future products until releaseAt passes and computes next unlock timestamp', () => {
+  const now = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const future1 = new Date(now + 3600 * 1000).toISOString();
+  const future2 = new Date(now + 7200 * 1000).toISOString();
+  const past = new Date(now - 60 * 1000).toISOString();
+
+  const liveItem: Product = {
+    id: 'p-live',
+    name: 'Live Hoodie',
+    sku: 'ZYV-HOD-LIVE',
+    category: 'Hoodies',
+    price: 240000,
+    description: 'Live hoodie',
+    fabricSpec: '500 GSM',
+    motifType: 'chain',
+    garmentType: 'hoodie',
+    sizes: ['M', 'L'],
+    stock: 10,
+    active: true,
+    releaseAt: past,
+  };
+  const dropItemSoon: Product = {
+    ...liveItem,
+    id: 'p-drop-1',
+    name: 'Drop Jacket Soon',
+    sku: 'ZYV-JKT-DROP1',
+    featured: true,
+    releaseAt: future1,
+  };
+  const dropItemLater: Product = {
+    ...liveItem,
+    id: 'p-drop-2',
+    name: 'Drop Tee Later',
+    sku: 'ZYV-TEE-DROP2',
+    releaseAt: future2,
+  };
+
+  assert.equal(isProductScheduled(liveItem, now), false);
+  assert.equal(isProductReleased(liveItem, now), true);
+  assert.equal(isProductScheduled(dropItemSoon, now), true);
+  assert.equal(isProductReleased(dropItemSoon, now), false);
+
+  assert.equal(getNextProductReleaseMs([liveItem, dropItemLater, dropItemSoon], now), Date.parse(future1));
+
+  // Before releaseAt: only liveItem is visible on storefront
+  const beforeFilter = filterProducts([liveItem, dropItemSoon, dropItemLater], {
+    category: 'All',
+    query: '',
+    nowMs: now,
+  });
+  assert.deepEqual(beforeFilter.map((p) => p.id), ['p-live']);
+
+  const beforeFeatured = getFeaturedProducts([liveItem, dropItemSoon], 3, now);
+  assert.deepEqual(beforeFeatured.map((p) => p.id), ['p-live']);
+
+  // Admin can still view scheduled products with includeScheduled: true
+  const adminList = filterProducts([liveItem, dropItemSoon], {
+    category: 'All',
+    query: '',
+    includeScheduled: true,
+    nowMs: now,
+  });
+  assert.equal(adminList.length, 2);
+
+  // After future1 passes: dropItemSoon unlocks automatically
+  const after1 = Date.parse(future1) + 1000;
+  const unlockedFilter = filterProducts([liveItem, dropItemSoon, dropItemLater], {
+    category: 'All',
+    query: '',
+    nowMs: after1,
+  });
+  assert.deepEqual(unlockedFilter.map((p) => p.id), ['p-live', 'p-drop-1']);
+  const unlockedFeatured = getFeaturedProducts([liveItem, dropItemSoon], 3, after1);
+  assert.equal(unlockedFeatured[0].id, 'p-drop-1');
+});
+
+test('reconcileCartWithCatalog drops inactive/scheduled/sold-out items, clamps quantities, and syncs latest prices', () => {
+  const now = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const catalog: Product[] = [
+    {
+      id: 'p1',
+      name: 'Updated Hoodie',
+      sku: 'ZYV-HOD-1',
+      category: 'Hoodies',
+      price: 280000,
+      description: 'Heavy',
+      fabricSpec: '500 GSM',
+      motifType: 'chain',
+      garmentType: 'hoodie',
+      sizes: ['M', 'L'],
+      stock: 2,
+      sizeStock: { M: 2, L: 0 },
+      active: true,
+    },
+    {
+      id: 'p2',
+      name: 'Scheduled Drop',
+      sku: 'ZYV-JKT-2',
+      category: 'Outerwear',
+      price: 450000,
+      description: 'Future drop',
+      fabricSpec: '3L Shell',
+      motifType: 'spike',
+      garmentType: 'jacket',
+      sizes: ['L'],
+      stock: 5,
+      sizeStock: { L: 5 },
+      releaseAt: new Date(now + 60_000).toISOString(),
+      active: true,
+    },
+  ];
+
+  const staleCart: CartItem[] = [
+    {
+      productId: 'p1',
+      sku: 'OLD-SKU',
+      name: 'Old Hoodie Name',
+      category: 'Hoodies',
+      garmentType: 'hoodie',
+      motifType: 'chain',
+      size: 'M',
+      unitPrice: 200000,
+      quantity: 5, // exceeds live stock of 2
+    },
+    {
+      productId: 'p1',
+      sku: 'ZYV-HOD-1',
+      name: 'Old Hoodie Name',
+      category: 'Hoodies',
+      garmentType: 'hoodie',
+      motifType: 'chain',
+      size: 'L', // 0 stock
+      unitPrice: 200000,
+      quantity: 1,
+    },
+    {
+      productId: 'p2',
+      sku: 'ZYV-JKT-2',
+      name: 'Scheduled Drop',
+      category: 'Outerwear',
+      garmentType: 'jacket',
+      motifType: 'spike',
+      size: 'L',
+      unitPrice: 450000,
+      quantity: 1,
+    },
+    {
+      productId: 'p-deleted',
+      sku: 'GONE',
+      name: 'Deleted Item',
+      category: 'Tees',
+      garmentType: 'tee',
+      motifType: 'fluid',
+      size: 'M',
+      unitPrice: 90000,
+      quantity: 1,
+    },
+  ];
+
+  const reconciled = reconcileCartWithCatalog(staleCart, catalog, now);
+  assert.equal(reconciled.length, 1);
+  assert.equal(reconciled[0].productId, 'p1');
+  assert.equal(reconciled[0].name, 'Updated Hoodie');
+  assert.equal(reconciled[0].unitPrice, 280000);
+  assert.equal(reconciled[0].quantity, 2);
+});
+
+test('promo code expiry dates, maxUses limits, and order usage counting enforce restrictions accurately', () => {
+  const now = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const promos: PromoCode[] = [
+    {
+      code: 'FLASH20',
+      type: 'percent',
+      value: 20,
+      expiresAt: new Date(now - 60_000).toISOString(),
+      active: true,
+    },
+    {
+      code: 'VIP50',
+      type: 'fixed',
+      value: 50000,
+      expiresAt: new Date(now + 3600_000).toISOString(),
+      maxUses: 3,
+      active: true,
+    },
+  ];
+
+  assert.equal(isPromoExpired(promos[0], now), true);
+  assert.equal(isPromoExpired(promos[1], now), false);
+
+  const expiredRes = validatePromoCode('FLASH20', 200000, promos, { nowMs: now });
+  assert.equal(expiredRes.valid, false);
+  assert.match(expiredRes.error ?? '', /хугацаа дууссан/i);
+
+  // Under maxUses limit -> valid
+  assert.equal(isPromoUsageExhausted(promos[1], { VIP50: 2 }), false);
+  const validLimited = validatePromoCode('VIP50', 200000, promos, {
+    nowMs: now,
+    usageCounts: { VIP50: 2 },
+  });
+  assert.equal(validLimited.valid, true);
+  assert.equal(validLimited.discountAmount, 50000);
+
+  // At maxUses limit -> rejected
+  assert.equal(isPromoUsageExhausted(promos[1], { VIP50: 3 }), true);
+  const maxedOut = calculateOrderSummary(
+    [sampleCart[0]],
+    { freeShippingThreshold: 1000, flatShippingFee: 10, promoCodes: promos },
+    'VIP50',
+    { nowMs: now, usageCounts: { VIP50: 3 } }
+  );
+  assert.equal(maxedOut.appliedPromoCode, undefined);
+  assert.equal(maxedOut.discountAmount, 0);
+  assert.match(maxedOut.promoError ?? '', /хязгаар дууссан/i);
+
+  // computePromoUsageFromOrders ignores cancelled orders
+  const sampleOrders: Order[] = [
+    {
+      id: 'o1',
+      orderNumber: 'ZYV-1',
+      userId: 'u1',
+      customerName: 'A',
+      customerEmail: 'a@b.c',
+      customerPhone: '99112233',
+      shippingAddress: 'UB',
+      city: 'UB',
+      postalCode: '00000',
+      items: [],
+      itemsCount: 1,
+      subtotal: 200000,
+      promoCode: 'vip50',
+      discountAmount: 50000,
+      shippingFee: 0,
+      total: 150000,
+      paymentMethod: 'bank_transfer',
+      bankTransferRef: 'A 99112233',
+      senderBankName: 'Khan',
+      senderAccountName: 'A',
+      status: 'verified',
+      createdAtMs: now,
+      updatedAtMs: now,
+    },
+    {
+      id: 'o2',
+      orderNumber: 'ZYV-2',
+      userId: 'u2',
+      customerName: 'B',
+      customerEmail: 'b@b.c',
+      customerPhone: '88112233',
+      shippingAddress: 'UB',
+      city: 'UB',
+      postalCode: '00000',
+      items: [],
+      itemsCount: 1,
+      subtotal: 200000,
+      promoCode: 'VIP50',
+      discountAmount: 50000,
+      shippingFee: 0,
+      total: 150000,
+      paymentMethod: 'bank_transfer',
+      bankTransferRef: 'B 88112233',
+      senderBankName: 'Khan',
+      senderAccountName: 'B',
+      status: 'cancelled',
+      createdAtMs: now,
+      updatedAtMs: now,
+    },
+  ];
+  assert.deepEqual(computePromoUsageFromOrders(sampleOrders), { VIP50: 1 });
+});
+
 
 

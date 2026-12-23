@@ -199,6 +199,10 @@ export function subscribeProducts(
               ? 'Анхны Цуглуулга'
               : String(data.dropTag)
             : undefined,
+          releaseAt:
+            typeof data.releaseAt === 'string' && data.releaseAt.trim()
+              ? data.releaseAt.trim().slice(0, 40)
+              : undefined,
           imageUrl: typeof data.imageUrl === 'string' && data.imageUrl.trim() ? data.imageUrl : undefined,
           galleryUrls: Array.isArray(data.galleryUrls)
             ? data.galleryUrls.map(String).filter((u) => u.trim().length > 0).slice(0, 4)
@@ -269,11 +273,21 @@ function parsePromoCodesArray(raw: unknown): PromoCode[] | undefined {
       typeof rec.minSubtotal === 'number' && rec.minSubtotal > 0
         ? Math.min(50000000, Math.round(rec.minSubtotal))
         : undefined;
+    const expiresAt =
+      typeof rec.expiresAt === 'string' && rec.expiresAt.trim() && Number.isFinite(Date.parse(rec.expiresAt.trim()))
+        ? rec.expiresAt.trim().slice(0, 40)
+        : undefined;
+    const maxUses =
+      typeof rec.maxUses === 'number' && rec.maxUses >= 1
+        ? Math.min(100000, Math.floor(rec.maxUses))
+        : undefined;
     out.push({
       code,
       type,
       value,
       ...(minSubtotal !== undefined ? { minSubtotal } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+      ...(maxUses !== undefined ? { maxUses } : {}),
       active: Boolean(rec.active ?? true),
     });
     if (out.length >= 20) break;
@@ -433,7 +447,16 @@ export async function createBankTransferOrder(params: {
   const path = `orders/${orderId}`;
 
   const boundedCart = cart.slice(0, BLUEPRINT_LIMITS.maxLineItems);
-  const totals = calculateOrderSummary(boundedCart, config, form.promoCode);
+  let promoUsageCounts: Record<string, number> | undefined;
+  const rawPromoCode = form.promoCode?.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (rawPromoCode) {
+    const usedCount = await getPromoUsageCount(rawPromoCode);
+    promoUsageCounts = { [rawPromoCode]: usedCount };
+  }
+  const totals = calculateOrderSummary(boundedCart, config, form.promoCode, {
+    nowMs: now,
+    usageCounts: promoUsageCounts,
+  });
 
   const itemsPayload = boundedCart.map((item) => ({
     productId: item.productId,
@@ -498,6 +521,10 @@ export async function createBankTransferOrder(params: {
     total: totals.total,
     mode: 'create',
   });
+
+  if (totals.appliedPromoCode && totals.discountAmount > 0) {
+    await incrementPromoUsageOnCheckout(totals.appliedPromoCode);
+  }
 
   return {
     id: orderId,
@@ -797,6 +824,95 @@ export async function lookupOrderStatusPublic(
   }
 }
 
+function normalizePromoDocId(code: string): string {
+  return code
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 32);
+}
+
+export async function getPromoUsageCount(code: string): Promise<number> {
+  const cleanCode = normalizePromoDocId(code);
+  if (cleanCode.length < 2) return 0;
+  try {
+    const snap = await getDoc(doc(db, 'promoUsage', cleanCode));
+    if (!snap.exists()) return 0;
+    const raw = snap.data()?.usedCount;
+    return Math.max(0, Math.floor(Number(raw) || 0));
+  } catch {
+    return 0;
+  }
+}
+
+export async function incrementPromoUsageOnCheckout(code: string): Promise<void> {
+  const cleanCode = normalizePromoDocId(code);
+  if (cleanCode.length < 2) return;
+  const ref = doc(db, 'promoUsage', cleanCode);
+  try {
+    await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) {
+        transaction.set(ref, {
+          usedCount: 1,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const curr = Math.max(0, Math.floor(Number(snap.data()?.usedCount) || 0));
+        transaction.update(ref, {
+          usedCount: Math.min(100000, curr + 1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    // Non-fatal: checkout succeeds even if promoUsage rules are still propagating.
+    console.warn(
+      'promoUsage increment skipped:',
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+}
+
+export function subscribePromoUsageAdmin(
+  onData: (usage: Record<string, number>) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'promoUsage';
+  return onSnapshot(
+    collection(db, path),
+    (snapshot) => {
+      const map: Record<string, number> = {};
+      for (const d of snapshot.docs) {
+        const count = Math.max(0, Math.floor(Number(d.data()?.usedCount) || 0));
+        map[d.id.toUpperCase()] = count;
+      }
+      onData(map);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function resetPromoUsageAdmin(code: string): Promise<void> {
+  const cleanCode = normalizePromoDocId(code);
+  if (cleanCode.length < 2) return;
+  const path = `promoUsage/${cleanCode}`;
+  try {
+    await setDoc(doc(db, 'promoUsage', cleanCode), {
+      usedCount: 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 function buildNormalizedSizeStock(product: Product, cleanSizes: string[]): Record<string, number> | undefined {
   if (!product.sizeStock || Object.keys(product.sizeStock).length === 0) return undefined;
   const out: Record<string, number> = {};
@@ -852,6 +968,9 @@ function buildCreateProductPayload(product: Product): Record<string, unknown> {
   if (product.dropTag?.trim()) {
     payload.dropTag = truncateForBlueprint(product.dropTag, 40);
   }
+  if (product.releaseAt?.trim() && Number.isFinite(Date.parse(product.releaseAt.trim()))) {
+    payload.releaseAt = truncateForBlueprint(product.releaseAt.trim(), 40);
+  }
   if (product.imageUrl?.trim()) {
     payload.imageUrl = truncateForBlueprint(product.imageUrl, 450000);
   }
@@ -886,6 +1005,11 @@ function buildUpdateProductPayload(
     payload.dropTag = truncateForBlueprint(product.dropTag, 40);
   } else {
     payload.dropTag = deleteField();
+  }
+  if (product.releaseAt?.trim() && Number.isFinite(Date.parse(product.releaseAt.trim()))) {
+    payload.releaseAt = truncateForBlueprint(product.releaseAt.trim(), 40);
+  } else {
+    payload.releaseAt = deleteField();
   }
   if (product.imageUrl?.trim()) {
     payload.imageUrl = truncateForBlueprint(product.imageUrl, 450000);
@@ -1017,11 +1141,21 @@ export async function updateStoreConfigAdmin(config: StoreConfig): Promise<void>
         typeof item.minSubtotal === 'number' && item.minSubtotal > 0
           ? Math.min(50000000, Math.round(item.minSubtotal))
           : undefined;
+      const expiresAt =
+        typeof item.expiresAt === 'string' && item.expiresAt.trim() && Number.isFinite(Date.parse(item.expiresAt.trim()))
+          ? item.expiresAt.trim().slice(0, 40)
+          : undefined;
+      const maxUses =
+        typeof item.maxUses === 'number' && item.maxUses >= 1
+          ? Math.min(100000, Math.floor(item.maxUses))
+          : undefined;
       cleanPromos.push({
         code,
         type,
         value,
         ...(minSub !== undefined ? { minSubtotal: minSub } : {}),
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+        ...(maxUses !== undefined ? { maxUses } : {}),
         active: Boolean(item.active),
       });
       if (cleanPromos.length >= 20) break;

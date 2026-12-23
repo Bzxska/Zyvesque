@@ -252,10 +252,49 @@ export function calculateShipping(
   return Math.max(0, Math.round(config.flatShippingFee * 100) / 100);
 }
 
+export interface PromoValidationOptions {
+  nowMs?: number;
+  usageCounts?: Record<string, number>;
+}
+
+export function isPromoExpired(
+  promo: Pick<PromoCode, 'expiresAt'>,
+  nowMs: number = Date.now()
+): boolean {
+  const raw = String(promo.expiresAt ?? '').trim();
+  if (!raw) return false;
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) return false;
+  return parsed <= nowMs;
+}
+
+export function isPromoUsageExhausted(
+  promo: Pick<PromoCode, 'code' | 'maxUses'>,
+  usageCounts?: Record<string, number>
+): boolean {
+  const maxUses = typeof promo.maxUses === 'number' ? Math.floor(promo.maxUses) : 0;
+  if (maxUses <= 0) return false;
+  const key = promo.code.trim().toUpperCase();
+  const used = Math.max(0, Math.floor(Number(usageCounts?.[key] ?? 0) || 0));
+  return used >= maxUses;
+}
+
+export function computePromoUsageFromOrders(orders: Order[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const order of orders) {
+    if (order.status === 'cancelled') continue;
+    const code = String(order.promoCode ?? '').trim().toUpperCase();
+    if (!code) continue;
+    counts[code] = (counts[code] ?? 0) + 1;
+  }
+  return counts;
+}
+
 export function validatePromoCode(
   codeInput: string,
   subtotal: number,
-  promoCodes?: PromoCode[]
+  promoCodes?: PromoCode[],
+  options?: PromoValidationOptions
 ): {
   valid: boolean;
   promo?: PromoCode;
@@ -269,6 +308,17 @@ export function validatePromoCode(
   const found = (promoCodes ?? []).find((p) => p.code.trim().toUpperCase() === normalized);
   if (!found || !found.active) {
     return { valid: false, discountAmount: 0, error: 'Идэвхтэй промо код олдсонгүй.' };
+  }
+  const nowMs = options?.nowMs ?? Date.now();
+  if (isPromoExpired(found, nowMs)) {
+    return { valid: false, discountAmount: 0, error: 'Энэ промо кодын хугацаа дууссан байна.' };
+  }
+  if (isPromoUsageExhausted(found, options?.usageCounts)) {
+    return {
+      valid: false,
+      discountAmount: 0,
+      error: 'Энэ промо кодын ашиглах хязгаар дууссан байна.',
+    };
   }
   const minSub = Math.max(0, Number(found.minSubtotal ?? 0));
   if (subtotal < minSub) {
@@ -306,7 +356,8 @@ export function calculateOrderTotals(
 export function calculateOrderSummary(
   items: CartItem[],
   config: Pick<StoreConfig, 'freeShippingThreshold' | 'flatShippingFee' | 'promoCodes'>,
-  promoCodeInput?: string
+  promoCodeInput?: string,
+  options?: PromoValidationOptions
 ): {
   itemsCount: number;
   subtotal: number;
@@ -324,7 +375,7 @@ export function calculateOrderSummary(
   let promoError: string | undefined;
 
   if (promoCodeInput && promoCodeInput.trim().length > 0) {
-    const check = validatePromoCode(promoCodeInput, subtotal, config.promoCodes);
+    const check = validatePromoCode(promoCodeInput, subtotal, config.promoCodes, options);
     if (check.valid && check.promo) {
       discountAmount = check.discountAmount;
       appliedPromoCode = check.promo.code;
@@ -565,13 +616,55 @@ export function filterOrders(
   });
 }
 
+export function isProductScheduled(
+  product: Pick<Product, 'releaseAt'>,
+  nowMs: number = Date.now()
+): boolean {
+  const raw = String(product.releaseAt ?? '').trim();
+  if (!raw) return false;
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) return false;
+  return parsed > nowMs;
+}
+
+export function isProductReleased(
+  product: Pick<Product, 'releaseAt'>,
+  nowMs: number = Date.now()
+): boolean {
+  return !isProductScheduled(product, nowMs);
+}
+
+export function getNextProductReleaseMs(
+  products: Array<Pick<Product, 'active' | 'releaseAt'>>,
+  nowMs: number = Date.now()
+): number | null {
+  let earliest: number | null = null;
+  for (const product of products) {
+    if (!product.active || !product.releaseAt) continue;
+    const ms = Date.parse(product.releaseAt);
+    if (!Number.isFinite(ms) || ms <= nowMs) continue;
+    if (earliest === null || ms < earliest) {
+      earliest = ms;
+    }
+  }
+  return earliest;
+}
+
 export function filterProducts(
   products: Product[],
-  criteria: { category: 'All' | ProductCategory; query: string; includeInactive?: boolean }
+  criteria: {
+    category: 'All' | ProductCategory;
+    query: string;
+    includeInactive?: boolean;
+    includeScheduled?: boolean;
+    nowMs?: number;
+  }
 ): Product[] {
   const q = criteria.query.trim().toLowerCase();
+  const nowMs = criteria.nowMs ?? Date.now();
   return products.filter((product) => {
     if (!criteria.includeInactive && !product.active) return false;
+    if (!criteria.includeScheduled && !isProductReleased(product, nowMs)) return false;
     if (criteria.category !== 'All' && product.category !== criteria.category) return false;
     if (!q) return true;
     return (
@@ -792,8 +885,14 @@ export function sortCatalogProducts(products: Product[]): Product[] {
   });
 }
 
-export function getFeaturedProducts(products: Product[], count = 3): Product[] {
-  const activeSorted = sortCatalogProducts(products).filter((p) => p.active);
+export function getFeaturedProducts(
+  products: Product[],
+  count = 3,
+  nowMs: number = Date.now()
+): Product[] {
+  const activeSorted = sortCatalogProducts(products).filter(
+    (p) => p.active && isProductReleased(p, nowMs)
+  );
   const pinned = activeSorted.filter((p) => Boolean(p.featured));
   const others = activeSorted.filter((p) => !p.featured);
   return [...pinned, ...others].slice(0, count);
@@ -2116,5 +2215,100 @@ export async function buildOrderLookupId(
   const part2 = (h2 >>> 0).toString(16).padStart(8, '0');
   return `trk_${part1}${part2}`;
 }
+
+export const CART_STORAGE_KEY = 'zyv-cart-v1';
+
+export function loadPersistedCart(): CartItem[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: CartItem[] = [];
+    for (const item of parsed.slice(0, BLUEPRINT_LIMITS.maxLineItems)) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const productId = typeof rec.productId === 'string' ? rec.productId.trim() : '';
+      const sku = typeof rec.sku === 'string' ? rec.sku.trim() : '';
+      const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+      const size = typeof rec.size === 'string' ? rec.size.trim() : '';
+      const unitPrice = Number(rec.unitPrice);
+      const quantity = Math.floor(Number(rec.quantity));
+      if (!productId || !sku || !name || !size || !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(quantity) || quantity <= 0) {
+        continue;
+      }
+      out.push({
+        productId,
+        sku,
+        name,
+        category: typeof rec.category === 'string' && rec.category.trim() ? rec.category.trim() : 'Hoodies',
+        garmentType: (['hoodie', 'tee', 'jacket', 'cargo', 'cap', 'beanie'].includes(String(rec.garmentType))
+          ? rec.garmentType
+          : 'hoodie') as CartItem['garmentType'],
+        motifType: (['spike', 'chain', 'fluid', 'reticle', 'orb', 'crest'].includes(String(rec.motifType))
+          ? rec.motifType
+          : 'spike') as CartItem['motifType'],
+        imageUrl: typeof rec.imageUrl === 'string' && rec.imageUrl.trim() ? rec.imageUrl : undefined,
+        size,
+        unitPrice,
+        quantity: Math.min(99, quantity),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function savePersistedCart(cart: CartItem[]): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (cart.length === 0) {
+      window.localStorage.removeItem(CART_STORAGE_KEY);
+      return;
+    }
+    window.localStorage.setItem(
+      CART_STORAGE_KEY,
+      JSON.stringify(cart.slice(0, BLUEPRINT_LIMITS.maxLineItems))
+    );
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function reconcileCartWithCatalog(
+  cart: CartItem[],
+  products: Product[],
+  nowMs: number = Date.now()
+): CartItem[] {
+  if (cart.length === 0 || products.length === 0) return cart;
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const reconciled: CartItem[] = [];
+  for (const item of cart) {
+    const live = byId.get(item.productId);
+    if (!live || !live.active || !isProductReleased(live, nowMs)) {
+      continue;
+    }
+    const maxForSize = getSizeStock(live, item.size);
+    if (maxForSize <= 0) {
+      continue;
+    }
+    const clampedQty = Math.max(1, Math.min(item.quantity, maxForSize));
+    reconciled.push({
+      ...item,
+      sku: live.sku,
+      name: live.name,
+      category: live.category,
+      garmentType: live.garmentType,
+      motifType: live.motifType,
+      imageUrl: live.imageUrl,
+      unitPrice: live.price,
+      quantity: clampedQty,
+    });
+  }
+  return reconciled;
+}
+
 
 

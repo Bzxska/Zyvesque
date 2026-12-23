@@ -79,6 +79,7 @@ import {
   computeCustomerOrderHistory,
   computeDropCountdown,
   computePeriodComparison,
+  computePromoUsageFromOrders,
   computeRevenueTrendSeries,
   computeSizeDemandStats,
   computeStatusFunnelStats,
@@ -96,6 +97,9 @@ import {
   hasLowStockWarning,
   hasVisibleText,
   isDropBannerActive,
+  isProductScheduled,
+  isPromoExpired,
+  isPromoUsageExhausted,
   isoToDatetimeLocalInput,
   mergeSiteContent,
   ordersToCsv,
@@ -117,6 +121,7 @@ interface AdminDashboardProps {
   products: Product[];
   storeConfig: StoreConfig;
   adminUsers: AdminUserRecord[];
+  promoUsage?: Record<string, number>;
   onSignInGoogle: () => Promise<User | null>;
   onSignOut: () => Promise<void>;
   onBackToStore: () => void;
@@ -131,6 +136,7 @@ interface AdminDashboardProps {
   onDeleteProduct: (productId: string) => Promise<void>;
   onSeedCatalog: () => Promise<void>;
   onUpdateStoreConfig: (config: StoreConfig) => Promise<void>;
+  onResetPromoUsage?: (code: string) => Promise<void>;
   onAddAdminUser: (uid: string, email: string, role: 'admin' | 'owner') => Promise<void>;
   onRemoveAdminUser: (uid: string) => Promise<void>;
 }
@@ -149,6 +155,7 @@ interface ProductDraft {
   garmentType: GarmentType;
   motifType: MotifType;
   dropTag: string;
+  releaseAt: string;
   sizesText: string;
   description: string;
   imageUrl: string;
@@ -216,6 +223,7 @@ function emptyProductDraft(defaultCategory: ProductCategory = 'Hoodies'): Produc
     garmentType: 'hoodie',
     motifType: 'chain',
     dropTag: 'Цуврал 04',
+    releaseAt: '',
     sizesText: defaultSizes.join(', '),
     description: 'Zyvesque улирлын хүнд жингийн тусгай оёдлын хувцас.',
     imageUrl: '',
@@ -242,6 +250,7 @@ function draftFromProduct(p: Product): ProductDraft {
     garmentType: p.garmentType,
     motifType: p.motifType,
     dropTag: p.dropTag ?? '',
+    releaseAt: isoToDatetimeLocalInput(p.releaseAt),
     sizesText: p.sizes.join(', '),
     description: p.description,
     imageUrl: p.imageUrl ?? '',
@@ -263,6 +272,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   products,
   storeConfig,
   adminUsers,
+  promoUsage = {},
   onSignInGoogle,
   onSignOut,
   onBackToStore,
@@ -273,6 +283,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onDeleteProduct,
   onSeedCatalog,
   onUpdateStoreConfig,
+  onResetPromoUsage,
   onAddAdminUser,
   onRemoveAdminUser,
 }) => {
@@ -310,7 +321,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState<'All' | ProductCategory>('All');
   const [inventoryStockFilter, setInventoryStockFilter] = useState<'all' | 'low' | 'out'>('all');
   const [inventoryViewMode, setInventoryViewMode] = useState<'table' | 'matrix'>('table');
-  const [printableOrder, setPrintableOrder] = useState<Order | null>(null);
+  const [printableOrders, setPrintableOrders] = useState<Order[]>([]);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [bulkConfirmCancel, setBulkConfirmCancel] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<string | null>(null);
 
   // Storefront Text, Size Charts & Category Editor state
   const [contentGroup, setContentGroup] = useState<ContentGroup>('all');
@@ -338,6 +352,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newPromoType, setNewPromoType] = useState<'percent' | 'fixed'>('percent');
   const [newPromoValue, setNewPromoValue] = useState('10');
   const [newPromoMinSubtotal, setNewPromoMinSubtotal] = useState('100000');
+  const [newPromoExpiresAt, setNewPromoExpiresAt] = useState('');
+  const [newPromoMaxUses, setNewPromoMaxUses] = useState('');
 
   useEffect(() => {
     setContentForm(mergeSiteContent(storeConfig.siteContent));
@@ -468,6 +484,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     () => filterOrders(adminOrders, { status: statusFilter, query: searchQuery }),
     [adminOrders, statusFilter, searchQuery]
   );
+  const mergedPromoUsage = useMemo(() => {
+    const fromOrders = computePromoUsageFromOrders(adminOrders);
+    const merged: Record<string, number> = { ...fromOrders };
+    for (const [k, v] of Object.entries(promoUsage)) {
+      const key = k.trim().toUpperCase();
+      merged[key] = Math.max(merged[key] ?? 0, v);
+    }
+    return merged;
+  }, [adminOrders, promoUsage]);
+
+  useEffect(() => {
+    const validIds = new Set(adminOrders.map((o) => o.id));
+    setSelectedOrderIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [adminOrders]);
+
+  const selectedBulkOrders = useMemo(
+    () => adminOrders.filter((o) => selectedOrderIds.includes(o.id)),
+    [adminOrders, selectedOrderIds]
+  );
+  const allFilteredSelected =
+    filteredOrders.length > 0 &&
+    filteredOrders.every((o) => selectedOrderIds.includes(o.id));
   const lowStockProducts = useMemo(
     () => products.filter((p) => hasLowStockWarning(p, 3)),
     [products]
@@ -689,10 +730,88 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await onDeleteOrder(order.id);
       setConfirmDeleteOrderId(null);
       setSelectedOrderId(null);
+      setSelectedOrderIds((prev) => prev.filter((id) => id !== order.id));
       showToast(`${order.orderNumber} захиалга устгагдлаа.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Захиалга устгахад алдаа гарлаа.');
     } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const toggleOrderSelection = (orderId: string) => {
+    setBulkConfirmCancel(false);
+    setSelectedOrderIds((prev) =>
+      prev.includes(orderId) ? prev.filter((id) => id !== orderId) : [...prev, orderId]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setBulkConfirmCancel(false);
+    if (allFilteredSelected) {
+      const filteredSet = new Set(filteredOrders.map((o) => o.id));
+      setSelectedOrderIds((prev) => prev.filter((id) => !filteredSet.has(id)));
+    } else {
+      const merged = new Set([...selectedOrderIds, ...filteredOrders.map((o) => o.id)]);
+      setSelectedOrderIds(Array.from(merged));
+    }
+  };
+
+  const selectOrdersByStatus = (targetStatus: OrderStatus) => {
+    setBulkConfirmCancel(false);
+    const matchingIds = filteredOrders
+      .filter((o) => o.status === targetStatus)
+      .map((o) => o.id);
+    setSelectedOrderIds(matchingIds);
+  };
+
+  const handleBulkStatusUpdate = async (nextStatus: OrderStatus) => {
+    const targets = selectedBulkOrders.filter((o) => o.status !== nextStatus);
+    if (targets.length === 0) {
+      setBulkConfirmCancel(false);
+      showToast(
+        `Сонгосон захиалгууд аль хэдийн «${getOrderStatusLabel(nextStatus, contentForm)}» төлөвтэй байна.`
+      );
+      return;
+    }
+
+    setBusyAction(true);
+    setBulkConfirmCancel(false);
+    setErrorMsg(null);
+    let updatedCount = 0;
+    let deductedCount = 0;
+    let restoredCount = 0;
+    let failedCount = 0;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const order = targets[i];
+        setBulkProgress(`${i + 1}/${targets.length} (${order.orderNumber})`);
+        try {
+          const res = await onUpdateOrderStatus(order.id, nextStatus, order.adminNotes);
+          updatedCount += 1;
+          if (res?.stockAction === 'deducted') deductedCount += 1;
+          else if (res?.stockAction === 'restored') restoredCount += 1;
+        } catch {
+          failedCount += 1;
+        }
+      }
+
+      const notes: string[] = [];
+      if (deductedCount > 0) notes.push(`${deductedCount} захиалгын нөөц хасагдлаа`);
+      if (restoredCount > 0) notes.push(`${restoredCount} захиалгын нөөц буцаагдлаа`);
+      const extra = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+      if (updatedCount > 0) {
+        showToast(
+          `${updatedCount} захиалга «${getOrderStatusLabel(nextStatus, contentForm)}» төлөвт шилжлээ.${extra}`
+        );
+      }
+      if (failedCount > 0) {
+        setErrorMsg(`${failedCount} захиалгын төлөв шинэчлэхэд алдаа гарлаа.`);
+      }
+      setSelectedOrderIds([]);
+    } finally {
+      setBulkProgress(null);
       setBusyAction(false);
     }
   };
@@ -840,6 +959,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         garmentType: isNew ? categoryVisuals.garmentType : productDraft.garmentType,
         motifType: isNew ? categoryVisuals.motifType : productDraft.motifType,
         dropTag: productDraft.dropTag.trim() || undefined,
+        releaseAt: productDraft.releaseAt.trim()
+          ? datetimeLocalInputToIso(productDraft.releaseAt) || undefined
+          : undefined,
         sizes: finalSizes,
         description: cleanDesc,
         imageUrl: productDraft.imageUrl.trim() || undefined,
@@ -1183,15 +1305,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const rawVal = Math.max(1, Math.round(Number(newPromoValue) || 0));
     const value = newPromoType === 'percent' ? Math.min(100, rawVal) : Math.min(50000000, rawVal);
     const minSub = Math.max(0, Math.round(Number(newPromoMinSubtotal) || 0));
+    const expiresIso = newPromoExpiresAt.trim()
+      ? datetimeLocalInputToIso(newPromoExpiresAt)
+      : '';
+    const parsedMaxUses = Math.floor(Number(newPromoMaxUses) || 0);
+    const maxUses = parsedMaxUses >= 1 ? Math.min(100000, parsedMaxUses) : undefined;
     const nextPromo: PromoCode = {
       code: cleanCode,
       type: newPromoType,
       value,
       ...(minSub > 0 ? { minSubtotal: minSub } : {}),
+      ...(expiresIso ? { expiresAt: expiresIso } : {}),
+      ...(maxUses !== undefined ? { maxUses } : {}),
       active: true,
     };
     setNewPromoCode('');
+    setNewPromoExpiresAt('');
+    setNewPromoMaxUses('');
     await persistPromoCodes([...existingPromos, nextPromo], `«${cleanCode}» промо код нэмэгдлээ.`);
+  };
+
+  const handleResetPromoUsage = async (code: string) => {
+    if (!onResetPromoUsage) return;
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onResetPromoUsage(code);
+      showToast(`«${code}» промо кодын ашиглалтын тоолуур тэглэгдлээ.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Промо тоолуур шинэчлэхэд алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
   };
 
   const handleTogglePromoActive = async (code: string) => {
@@ -1275,7 +1420,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     <>
     <div
       className={`flex min-h-screen flex-col lg:flex-row ${t.canvas} ${
-        printableOrder ? 'print:hidden' : ''
+        printableOrders.length > 0 ? 'print:hidden' : ''
       }`}
     >
       {/* Calm Sidebar Navigation */}
@@ -2070,10 +2215,146 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
 
+                {/* Quick Selection & Bulk Action Bar */}
+                {filteredOrders.length > 0 && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                      selectedBulkOrders.length > 0 ? t.subCard : t.panel
+                    }`}
+                  >
+                    {selectedBulkOrders.length > 0 ? (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`font-semibold ${t.accentText}`}>
+                            {selectedBulkOrders.length} захиалга сонгосон
+                          </span>
+                          {bulkProgress && (
+                            <span className={`font-mono-data text-[11px] ${t.textMuted}`}>
+                              · Шинэчилж байна: {bulkProgress}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => {
+                              setSelectedOrderIds([]);
+                              setBulkConfirmCancel(false);
+                            }}
+                            className={`text-[11px] underline cursor-pointer ${t.textMuted} hover:opacity-80`}
+                          >
+                            Цэвэрлэх
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => void handleBulkStatusUpdate('verified')}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Баталгаажуулах</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => void handleBulkStatusUpdate('shipped')}
+                            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold disabled:opacity-50 cursor-pointer ${t.btnPrimary}`}
+                          >
+                            <Truck className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Илгээгдсэн</span>
+                          </button>
+                          {bulkConfirmCancel ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleBulkStatusUpdate('cancelled')}
+                                className="rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
+                              >
+                                Цуцлахыг батлах ({selectedBulkOrders.length})
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => setBulkConfirmCancel(false)}
+                                className={`rounded-md px-2 py-1 text-[11px] cursor-pointer ${t.btnSecondary}`}
+                              >
+                                Болих
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => setBulkConfirmCancel(true)}
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 px-2.5 py-1 text-[11px] font-medium text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 cursor-pointer"
+                            >
+                              <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Цуцлах</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => setPrintableOrders(selectedBulkOrders)}
+                            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${t.btnSecondary}`}
+                          >
+                            <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Шошго хэвлэх ({selectedBulkOrders.length})</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span className={`text-[11px] ${t.textMuted}`}>
+                          Бөөнөөр үйлдэл хийх болон шошго хэвлэхийн тулд захиалгуудаа сонгоно уу:
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => selectOrdersByStatus('pending_verification')}
+                            className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                          >
+                            Шалгагдаж буй (
+                            {filteredOrders.filter((o) => o.status === 'pending_verification').length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => selectOrdersByStatus('verified')}
+                            className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                          >
+                            Баталгаажсан (
+                            {filteredOrders.filter((o) => o.status === 'verified').length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={toggleSelectAllFiltered}
+                            className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                          >
+                            Бүгдийг сонгох ({filteredOrders.length})
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
                 <div className={`overflow-x-auto rounded-xl border ${t.card}`}>
                   <table className="w-full text-left text-[13px]">
                     <thead>
                       <tr className={`border-b ${t.borderSoft} ${t.tableHead}`}>
+                        <th className="w-10 px-3 py-3">
+                          <input
+                            type="checkbox"
+                            aria-label="Бүх шүүсэн захиалгыг сонгох"
+                            checked={allFilteredSelected}
+                            onChange={toggleSelectAllFiltered}
+                            disabled={filteredOrders.length === 0}
+                            className="h-3.5 w-3.5 cursor-pointer accent-[#6F68D8]"
+                          />
+                        </th>
                         <th className="px-4 py-3 font-medium">Захиалга</th>
                         <th className="px-4 py-3 font-medium">Хэрэглэгч / Утас</th>
                         <th className="px-4 py-3 font-medium">Гүйлгээний утга</th>
@@ -2084,6 +2365,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <tbody className={`divide-y ${t.divide}`}>
                       {filteredOrders.map((order) => {
                         const isSelected = selectedOrder?.id === order.id;
+                        const isChecked = selectedOrderIds.includes(order.id);
                         return (
                           <tr
                             key={order.id}
@@ -2095,6 +2377,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               isSelected ? t.rowActive : t.rowHover
                             }`}
                           >
+                            <td
+                              className="px-3 py-3.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="checkbox"
+                                aria-label={`${order.orderNumber} сонгох`}
+                                checked={isChecked}
+                                onChange={() => toggleOrderSelection(order.id)}
+                                className="h-3.5 w-3.5 cursor-pointer accent-[#6F68D8]"
+                              />
+                            </td>
                             <td className="px-4 py-3.5">
                               <button
                                 type="button"
@@ -2124,7 +2418,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       })}
                       {filteredOrders.length === 0 && (
                         <tr>
-                          <td colSpan={5} className={`px-4 py-10 text-center text-xs ${t.textMuted}`}>
+                          <td colSpan={6} className={`px-4 py-10 text-center text-xs ${t.textMuted}`}>
                             Хайлтад тохирох захиалга олдсонгүй.
                           </td>
                         </tr>
@@ -2175,7 +2469,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </span>
                           <button
                             type="button"
-                            onClick={() => setPrintableOrder(selectedOrder)}
+                            onClick={() => setPrintableOrders([selectedOrder])}
                             title="Хүргэлтийн шошго болон падаан хэвлэх"
                             className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
                           >
@@ -3546,6 +3840,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       />
                     </div>
                     <div className="sm:col-span-3">
+                      <div className={`rounded-lg border p-3.5 ${t.subCard}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label
+                            htmlFor="pd-release-at"
+                            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${t.textPrimary}`}
+                          >
+                            <Clock className={`h-3.5 w-3.5 ${t.accentText}`} aria-hidden="true" />
+                            <span>Автоматаар нээгдэх цаг (Drop Auto-Unlock)</span>
+                          </label>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {contentForm.dropBannerTargetIso && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setProductDraft((d) => ({
+                                    ...d,
+                                    releaseAt: isoToDatetimeLocalInput(
+                                      contentForm.dropBannerTargetIso
+                                    ),
+                                  }))
+                                }
+                                className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                              >
+                                Баннерын цагтай тааруулах
+                              </button>
+                            )}
+                            {productDraft.releaseAt && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setProductDraft((d) => ({ ...d, releaseAt: '' }))
+                                }
+                                className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                              >
+                                Цэвэрлэх (Шууд нээх)
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="mt-2 grid grid-cols-1 items-center gap-3 sm:grid-cols-2">
+                          <input
+                            id="pd-release-at"
+                            type="datetime-local"
+                            value={productDraft.releaseAt}
+                            onChange={(e) =>
+                              setProductDraft((d) => ({ ...d, releaseAt: e.target.value }))
+                            }
+                            className={`font-mono-data w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                          />
+                          <p className={`text-[11px] leading-relaxed ${t.textMuted}`}>
+                            {productDraft.releaseAt
+                              ? 'Энэ цаг болтол хувцас дэлгүүр дээр нууцлагдаж, цаг нь болоход хуудсыг дахин ачаалахгүйгээр автоматаар нээгдэнэ.'
+                              : 'Хоосон орхивол «Идэвхтэй» үед шууд дэлгүүр дээр харагдана.'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="sm:col-span-3">
                       <label htmlFor="pd-desc" className={`block text-xs font-medium ${t.textMuted}`}>
                         Дэлгэрэнгүй тайлбар текст
                       </label>
@@ -3657,9 +4009,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               )}
                             </div>
                             <div className="min-w-0">
-                              <p className={`truncate text-xs font-semibold ${t.textPrimary}`}>
-                                {product.name}
-                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className={`truncate text-xs font-semibold ${t.textPrimary}`}>
+                                  {product.name}
+                                </p>
+                                {isProductScheduled(product) && product.releaseAt && (
+                                  <span className="inline-flex items-center gap-1 rounded bg-[#6F68D8]/20 px-1.5 py-0.5 font-mono-data text-[10px] font-semibold text-[#A9A0FF]">
+                                    <Clock className="h-2.5 w-2.5" aria-hidden="true" />
+                                    {new Date(product.releaseAt).toLocaleString([], {
+                                      month: '2-digit',
+                                      day: '2-digit',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                )}
+                              </div>
                               <p className={`font-mono-data text-[11px] ${t.textMuted}`}>
                                 {product.sku} · Нийт {totalStock}ш
                               </p>
@@ -3830,6 +4195,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               {product.customSizeChart && (
                                 <span className="rounded bg-[#6F68D8]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#A9A0FF]">
                                   Тусгай хэмжээ
+                                </span>
+                              )}
+                              {isProductScheduled(product) && product.releaseAt && (
+                                <span
+                                  title={`Автоматаар нээгдэх цаг: ${new Date(product.releaseAt).toLocaleString()}`}
+                                  className="inline-flex items-center gap-1 rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono-data text-[10px] font-semibold text-indigo-300"
+                                >
+                                  <Clock className="h-2.5 w-2.5" aria-hidden="true" />
+                                  <span>
+                                    Товлогдсон:{' '}
+                                    {new Date(product.releaseAt).toLocaleString([], {
+                                      month: '2-digit',
+                                      day: '2-digit',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
                                 </span>
                               )}
                             </div>
@@ -5053,6 +5435,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       placeholder="Доод дүн (₮, 0=хязгааргүй)"
                       className={`font-mono-data rounded-lg border px-3 py-2 text-xs ${t.input}`}
                     />
+                    <div>
+                      <label htmlFor="promo-expires-at" className={`mb-1 block text-[10px] ${t.textFaint}`}>
+                        Дуусах огноо/цаг (заавал биш)
+                      </label>
+                      <input
+                        id="promo-expires-at"
+                        type="datetime-local"
+                        value={newPromoExpiresAt}
+                        onChange={(e) => setNewPromoExpiresAt(e.target.value)}
+                        className={`font-mono-data w-full rounded-lg border px-2.5 py-1.5 text-xs ${t.input}`}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="promo-max-uses" className={`mb-1 block text-[10px] ${t.textFaint}`}>
+                        Дээд ашиглалтын тоо (заавал биш)
+                      </label>
+                      <input
+                        id="promo-max-uses"
+                        type="number"
+                        min="1"
+                        max="100000"
+                        value={newPromoMaxUses}
+                        onChange={(e) => setNewPromoMaxUses(e.target.value)}
+                        placeholder="Хязгааргүй (ж.нь: 50)"
+                        className={`font-mono-data w-full rounded-lg border px-3 py-1.5 text-xs ${t.input}`}
+                      />
+                    </div>
                   </div>
 
                   <button
@@ -5066,52 +5475,95 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
 
                   <ul className={`divide-y text-xs ${t.divide}`}>
-                    {(storeConfig.promoCodes ?? []).map((promo) => (
-                      <li key={promo.code} className="flex items-center justify-between gap-2 py-2.5">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className={`font-mono-data font-semibold ${t.accentText}`}>
-                              {promo.code}
-                            </span>
-                            <span className={t.textPrimary}>
-                              {promo.type === 'percent'
-                                ? `-${promo.value}%`
-                                : `-${formatCurrency(promo.value)}`}
-                            </span>
+                    {(storeConfig.promoCodes ?? []).map((promo) => {
+                      const usedCount = mergedPromoUsage[promo.code.toUpperCase()] ?? 0;
+                      const expired = isPromoExpired(promo);
+                      const exhausted = isPromoUsageExhausted(promo, mergedPromoUsage);
+                      return (
+                        <li key={promo.code} className="flex items-start justify-between gap-2 py-2.5">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className={`font-mono-data font-semibold ${t.accentText}`}>
+                                {promo.code}
+                              </span>
+                              <span className={t.textPrimary}>
+                                {promo.type === 'percent'
+                                  ? `-${promo.value}%`
+                                  : `-${formatCurrency(promo.value)}`}
+                              </span>
+                              {expired && (
+                                <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-400">
+                                  Хугацаа дууссан
+                                </span>
+                              )}
+                              {exhausted && (
+                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                                  Хязгаар дууссан
+                                </span>
+                              )}
+                            </div>
+                            <div className={`flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] ${t.textFaint}`}>
+                              {promo.minSubtotal && promo.minSubtotal > 0 && (
+                                <span>Доод дүн: {formatCurrency(promo.minSubtotal)}</span>
+                              )}
+                              <span className="font-mono-data">
+                                Ашиглалт: {usedCount}
+                                {promo.maxUses ? ` / ${promo.maxUses}` : ' (хязгааргүй)'}
+                              </span>
+                              {promo.expiresAt && (
+                                <span className="font-mono-data">
+                                  Дуусах:{' '}
+                                  {new Date(promo.expiresAt).toLocaleString([], {
+                                    year: '2-digit',
+                                    month: '2-digit',
+                                    day: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          {promo.minSubtotal && promo.minSubtotal > 0 && (
-                            <p className={`text-[11px] ${t.textFaint}`}>
-                              Доод дүн: {formatCurrency(promo.minSubtotal)}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => void handleTogglePromoActive(promo.code)}
-                            className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${
-                              promo.active
-                                ? calmLight
-                                  ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
-                                  : 'border border-emerald-500/35 text-emerald-300'
-                                : t.btnSecondary
-                            }`}
-                          >
-                            {promo.active ? 'Идэвхтэй' : 'Зогссон'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => void handleDeletePromoCode(promo.code)}
-                            aria-label={`${promo.code} устгах`}
-                            className="rounded-md border border-rose-500/30 p-1 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </li>
-                    ))}
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {usedCount > 0 && onResetPromoUsage && (
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleResetPromoUsage(promo.code)}
+                                title="Ашиглалтын тоолуурыг 0 болгож шинэчлэх"
+                                aria-label={`${promo.code} тоолуур тэглэх`}
+                                className={`rounded-md p-1 cursor-pointer ${t.btnSecondary}`}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => void handleTogglePromoActive(promo.code)}
+                              className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                                promo.active
+                                  ? calmLight
+                                    ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
+                                    : 'border border-emerald-500/35 text-emerald-300'
+                                  : t.btnSecondary
+                              }`}
+                            >
+                              {promo.active ? 'Идэвхтэй' : 'Зогссон'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => void handleDeletePromoCode(promo.code)}
+                              aria-label={`${promo.code} устгах`}
+                              className="rounded-md border border-rose-500/30 p-1 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
                     {(storeConfig.promoCodes ?? []).length === 0 && (
                       <li className={`py-4 text-center text-xs ${t.textMuted}`}>
                         Одоогоор промо код үүсгээгүй байна.
@@ -5250,116 +5702,138 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </div>
     </div>
 
-    {/* 2.2 Printable Packing Slip / Courier Label Modal */}
-    {printableOrder && (() => {
-      const cityLower = printableOrder.city.trim().toLowerCase();
-      const isRural =
-        !cityLower.includes('улаанбаатар') &&
-        !cityLower.includes('ulaanbaatar') &&
-        cityLower !== 'ub' &&
-        cityLower !== 'уб';
-      const slipText = [
-        `ZYVESQUE · ${printableOrder.orderNumber} (${isRural ? 'ОРОН НУТАГ' : 'УЛААНБААТАР'})`,
-        `Хүлээн авагч: ${printableOrder.customerName}`,
-        `Утас: ${printableOrder.customerPhone}`,
-        `Хаяг: ${printableOrder.shippingAddress}, ${printableOrder.city}`,
-        'Бараа:',
-        ...printableOrder.items.map((it) => `- ${it.quantity}x ${it.name} (${it.size})`),
-        `Нийт дүн: ${formatCurrency(printableOrder.total)} (${getOrderStatusLabel(printableOrder.status, contentForm)})`,
-      ].join('\n');
+    {/* 2.2 Printable Packing Slip / Batch Courier Labels Modal */}
+    {printableOrders.length > 0 && (() => {
+      const isOrderRural = (ord: Order) => {
+        const cityLower = ord.city.trim().toLowerCase();
+        return (
+          !cityLower.includes('улаанбаатар') &&
+          !cityLower.includes('ulaanbaatar') &&
+          cityLower !== 'ub' &&
+          cityLower !== 'уб'
+        );
+      };
 
-      const slipContent = (
-        <div className="rounded-lg border-2 border-slate-900 bg-white p-6 text-slate-900">
-          <div className="flex items-start justify-between border-b-2 border-slate-900 pb-4">
-            <div>
-              <p className="text-xl font-bold tracking-widest">ZYVESQUE</p>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                ХҮРГЭЛТИЙН ШОШГО &amp; ПАДААН
-              </p>
-            </div>
-            <div className="text-right">
-              <span className="inline-block rounded border border-slate-900 bg-slate-900 px-2.5 py-0.5 text-[11px] font-bold text-white">
-                {isRural ? 'ОРОН НУТАГ' : 'УЛААНБААТАР ХОТ'}
-              </span>
-              <p className="font-mono-data mt-1 text-sm font-bold">{printableOrder.orderNumber}</p>
-              <p className="font-mono-data text-[11px] text-slate-600">
-                {new Date(printableOrder.createdAtMs).toLocaleDateString()}
-              </p>
-            </div>
-          </div>
+      const buildSlipText = (ord: Order) => {
+        const rural = isOrderRural(ord);
+        return [
+          `ZYVESQUE · ${ord.orderNumber} (${rural ? 'ОРОН НУТАГ' : 'УЛААНБААТАР'})`,
+          `Хүлээн авагч: ${ord.customerName}`,
+          `Утас: ${ord.customerPhone}`,
+          `Хаяг: ${ord.shippingAddress}, ${ord.city}`,
+          'Бараа:',
+          ...ord.items.map((it) => `- ${it.quantity}x ${it.name} (${it.size})`),
+          `Нийт дүн: ${formatCurrency(ord.total)} (${getOrderStatusLabel(ord.status, contentForm)})`,
+        ].join('\n');
+      };
 
-          <div className="mt-4 grid grid-cols-1 gap-4 border-b border-slate-300 pb-4 sm:grid-cols-2">
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                ХҮЛЭЭН АВАГЧ
-              </p>
-              <p className="mt-1 text-base font-bold">{printableOrder.customerName}</p>
-              <p className="font-mono-data text-base font-bold">{printableOrder.customerPhone}</p>
-              <p className="text-xs text-slate-600">{printableOrder.customerEmail}</p>
-            </div>
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                ХҮРГЭЛТИЙН ХАЯГ
-              </p>
-              <p className="mt-1 text-sm font-semibold">{printableOrder.city}</p>
-              <p className="text-xs leading-relaxed text-slate-800">
-                {printableOrder.shippingAddress}
-                {printableOrder.postalCode && printableOrder.postalCode !== '00000'
-                  ? ` (${printableOrder.postalCode})`
-                  : ''}
-              </p>
-            </div>
-          </div>
+      const allSlipText = printableOrders.map(buildSlipText).join('\n\n────────────────────\n\n');
 
-          <table className="mt-4 w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-300 text-[10px] uppercase tracking-wider text-slate-600">
-                <th className="py-1.5">Загвар / SKU</th>
-                <th className="py-1.5">Размер</th>
-                <th className="py-1.5 text-center">Тоо</th>
-                <th className="py-1.5 text-right">Дүн</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {printableOrder.items.map((item, idx) => (
-                <tr key={`${item.sku}-${idx}`}>
-                  <td className="py-2 font-medium">
-                    {item.name} <span className="font-mono-data text-[10px] text-slate-500">({item.sku})</span>
-                  </td>
-                  <td className="font-mono-data py-2 font-bold">{item.size}</td>
-                  <td className="font-mono-data py-2 text-center font-bold">{item.quantity}</td>
-                  <td className="font-mono-data py-2 text-right">
-                    {formatCurrency(item.unitPrice * item.quantity)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <div className="mt-4 flex flex-col justify-between gap-3 border-t-2 border-slate-900 pt-3 sm:flex-row sm:items-end">
-            <div className="text-xs text-slate-700">
-              <p>
-                Төлбөр:{' '}
-                <strong>{getOrderStatusLabel(printableOrder.status, contentForm)}</strong>
-              </p>
-              <p className="font-mono-data text-[11px] text-slate-600">
-                Утга: {printableOrder.bankTransferRef} ({printableOrder.senderBankName})
-              </p>
-              {(printableOrder.transferNote || printableOrder.adminNotes) && (
-                <p className="mt-1 text-[11px]">
-                  Тэмдэглэл: {printableOrder.adminNotes ?? printableOrder.transferNote}
+      const renderSlipCard = (ord: Order, isPrintSheet = false) => {
+        const isRural = isOrderRural(ord);
+        return (
+          <div
+            key={ord.id}
+            className={`rounded-lg border-2 border-slate-900 bg-white p-6 text-slate-900 ${
+              isPrintSheet ? 'print:break-after-page last:print:break-after-auto' : ''
+            }`}
+          >
+            <div className="flex items-start justify-between border-b-2 border-slate-900 pb-4">
+              <div>
+                <p className="text-xl font-bold tracking-widest">ZYVESQUE</p>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                  ХҮРГЭЛТИЙН ШОШГО &amp; ПАДААН
                 </p>
-              )}
+              </div>
+              <div className="text-right">
+                <span className="inline-block rounded border border-slate-900 bg-slate-900 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                  {isRural ? 'ОРОН НУТАГ' : 'УЛААНБААТАР ХОТ'}
+                </span>
+                <p className="font-mono-data mt-1 text-sm font-bold">{ord.orderNumber}</p>
+                <p className="font-mono-data text-[11px] text-slate-600">
+                  {new Date(ord.createdAtMs).toLocaleDateString()}
+                </p>
+              </div>
             </div>
-            <div className="text-right text-xs">
-              <p>Хүргэлт: {printableOrder.shippingFee === 0 ? 'Үнэгүй' : formatCurrency(printableOrder.shippingFee)}</p>
-              <p className="font-mono-data text-base font-bold">
-                Нийт: {formatCurrency(printableOrder.total)}
-              </p>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 border-b border-slate-300 pb-4 sm:grid-cols-2">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  ХҮЛЭЭН АВАГЧ
+                </p>
+                <p className="mt-1 text-base font-bold">{ord.customerName}</p>
+                <p className="font-mono-data text-base font-bold">{ord.customerPhone}</p>
+                <p className="text-xs text-slate-600">{ord.customerEmail}</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  ХҮРГЭЛТИЙН ХАЯГ
+                </p>
+                <p className="mt-1 text-sm font-semibold">{ord.city}</p>
+                <p className="text-xs leading-relaxed text-slate-800">
+                  {ord.shippingAddress}
+                  {ord.postalCode && ord.postalCode !== '00000' ? ` (${ord.postalCode})` : ''}
+                </p>
+              </div>
+            </div>
+
+            <table className="mt-4 w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-300 text-[10px] uppercase tracking-wider text-slate-600">
+                  <th className="py-1.5">Загвар / SKU</th>
+                  <th className="py-1.5">Размер</th>
+                  <th className="py-1.5 text-center">Тоо</th>
+                  <th className="py-1.5 text-right">Дүн</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {ord.items.map((item, idx) => (
+                  <tr key={`${item.sku}-${idx}`}>
+                    <td className="py-2 font-medium">
+                      {item.name}{' '}
+                      <span className="font-mono-data text-[10px] text-slate-500">
+                        ({item.sku})
+                      </span>
+                    </td>
+                    <td className="font-mono-data py-2 font-bold">{item.size}</td>
+                    <td className="font-mono-data py-2 text-center font-bold">{item.quantity}</td>
+                    <td className="font-mono-data py-2 text-right">
+                      {formatCurrency(item.unitPrice * item.quantity)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="mt-4 flex flex-col justify-between gap-3 border-t-2 border-slate-900 pt-3 sm:flex-row sm:items-end">
+              <div className="text-xs text-slate-700">
+                <p>
+                  Төлбөр: <strong>{getOrderStatusLabel(ord.status, contentForm)}</strong>
+                </p>
+                <p className="font-mono-data text-[11px] text-slate-600">
+                  Утга: {ord.bankTransferRef} ({ord.senderBankName})
+                </p>
+                {(ord.transferNote || ord.adminNotes) && (
+                  <p className="mt-1 text-[11px]">
+                    Тэмдэглэл: {ord.adminNotes ?? ord.transferNote}
+                  </p>
+                )}
+              </div>
+              <div className="text-right text-xs">
+                <p>
+                  Хүргэлт:{' '}
+                  {ord.shippingFee === 0 ? 'Үнэгүй' : formatCurrency(ord.shippingFee)}
+                </p>
+                <p className="font-mono-data text-base font-bold">
+                  Нийт: {formatCurrency(ord.total)}
+                </p>
+              </div>
             </div>
           </div>
-        </div>
-      );
+        );
+      };
+
+      const isBatch = printableOrders.length > 1;
 
       return (
         <>
@@ -5370,15 +5844,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             aria-label="Хүргэлтийн шошго хэвлэх"
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm print:hidden"
           >
-            <div className="w-full max-w-2xl space-y-4 rounded-xl border border-slate-700 bg-[#181B26] p-5 shadow-2xl">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex max-h-[90vh] w-full max-w-2xl flex-col space-y-4 rounded-xl border border-slate-700 bg-[#181B26] p-5 shadow-2xl">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-white">
-                  Хүргэлтийн шошго · {printableOrder.orderNumber}
+                  {isBatch
+                    ? `Бөөнөөр шошго хэвлэх · ${printableOrders.length} захиалга`
+                    : `Хүргэлтийн шошго · ${printableOrders[0].orderNumber}`}
                 </h3>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void handleCopy('slip', slipText)}
+                    onClick={() => void handleCopy('slip', allSlipText)}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
                   >
                     {copiedKey === 'slip' ? (
@@ -5386,7 +5862,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     ) : (
                       <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    <span>{copiedKey === 'slip' ? 'Хуулагдлаа' : 'Курьерт хуулах'}</span>
+                    <span>
+                      {copiedKey === 'slip'
+                        ? 'Хуулагдлаа'
+                        : isBatch
+                        ? `Бүх шошго хуулах (${printableOrders.length})`
+                        : 'Курьерт хуулах'}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -5394,11 +5876,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
                   >
                     <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Хэвлэх</span>
+                    <span>{isBatch ? `Бүгдийг хэвлэх (${printableOrders.length})` : 'Хэвлэх'}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPrintableOrder(null)}
+                    onClick={() => setPrintableOrders([])}
                     aria-label="Цонх хаах"
                     className={`rounded-lg p-1.5 cursor-pointer ${t.btnSecondary}`}
                   >
@@ -5406,12 +5888,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
                 </div>
               </div>
-              {slipContent}
+              <div className="flex-1 space-y-4 overflow-y-auto pr-1">
+                {printableOrders.map((ord) => renderSlipCard(ord, false))}
+              </div>
             </div>
           </div>
 
-          {/* Print-only clean sheet */}
-          <div className="hidden print:block">{slipContent}</div>
+          {/* Print-only clean sheet (1 packing label per page) */}
+          <div className="hidden print:block">
+            {printableOrders.map((ord) => renderSlipCard(ord, true))}
+          </div>
         </>
       );
     })()}

@@ -51,7 +51,7 @@ service cloud.firestore {
         'name', 'sku', 'category', 'price', 'description',
         'fabricSpec', 'motifType', 'garmentType', 'sizes',
         'stock', 'sizeStock', 'featured', 'displayOrder',
-        'dropTag', 'imageUrl', 'galleryUrls', 'customSizeChart', 'active', 'createdAt', 'updatedAt'
+        'dropTag', 'releaseAt', 'imageUrl', 'galleryUrls', 'customSizeChart', 'active', 'createdAt', 'updatedAt'
       ])
       && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
       && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 40 && data.sku.matches('^[A-Z0-9_\\-]+$')
@@ -67,6 +67,7 @@ service cloud.firestore {
       && (!('featured' in data) || data.featured is bool)
       && (!('displayOrder' in data) || (data.displayOrder is number && data.displayOrder >= 0 && data.displayOrder <= 10000))
       && (!('dropTag' in data) || (data.dropTag is string && data.dropTag.size() <= 40))
+      && (!('releaseAt' in data) || (data.releaseAt is string && data.releaseAt.size() <= 40))
       && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 450000))
       && (!('galleryUrls' in data) || (
         data.galleryUrls is list && data.galleryUrls.size() <= 4 && (
@@ -167,11 +168,13 @@ service cloud.firestore {
           data.promoCodes.size() == 0 || (
             data.promoCodes[0] is map
             && data.promoCodes[0].keys().hasAll(['code', 'type', 'value', 'active'])
-            && data.promoCodes[0].keys().hasOnly(['code', 'type', 'value', 'minSubtotal', 'active'])
+            && data.promoCodes[0].keys().hasOnly(['code', 'type', 'value', 'minSubtotal', 'expiresAt', 'maxUses', 'active'])
             && data.promoCodes[0].code is string && data.promoCodes[0].code.size() >= 2 && data.promoCodes[0].code.size() <= 32
             && data.promoCodes[0].type in ['percent', 'fixed']
             && data.promoCodes[0].value is number && data.promoCodes[0].value >= 0 && data.promoCodes[0].value <= 50000000
             && (!('minSubtotal' in data.promoCodes[0]) || (data.promoCodes[0].minSubtotal is number && data.promoCodes[0].minSubtotal >= 0 && data.promoCodes[0].minSubtotal <= 50000000))
+            && (!('expiresAt' in data.promoCodes[0]) || (data.promoCodes[0].expiresAt is string && data.promoCodes[0].expiresAt.size() <= 40))
+            && (!('maxUses' in data.promoCodes[0]) || (data.promoCodes[0].maxUses is number && data.promoCodes[0].maxUses >= 1 && data.promoCodes[0].maxUses <= 100000))
             && data.promoCodes[0].active is bool
           )
         )
@@ -221,6 +224,13 @@ service cloud.firestore {
       && data.itemsSummary[0] is string && data.itemsSummary[0].size() >= 1 && data.itemsSummary[0].size() <= 140
       && data.total is number && data.total >= 0 && data.total <= 505000000
       && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPromoUsage(data) {
+      return data.keys().hasAll(['usedCount', 'updatedAt'])
+      && data.keys().hasOnly(['usedCount', 'updatedAt'])
+      && data.usedCount is number && data.usedCount >= 0 && data.usedCount <= 100000
       && data.updatedAt is timestamp;
     }
 
@@ -310,6 +320,26 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isAdmin();
       allow delete: if isValidId(lookupId) && isAdmin();
+    }
+
+    match /promoUsage/{promoCode} {
+      allow get: if isValidId(promoCode);
+      allow list: if isAdmin();
+      allow create: if isValidId(promoCode)
+        && isValidPromoUsage(incoming())
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().usedCount == 1);
+      allow update: if isValidId(promoCode)
+        && isValidPromoUsage(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().usedCount == existing().usedCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(promoCode) && isAdmin();
     }
 
     match /admins/{adminId} {

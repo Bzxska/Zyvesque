@@ -46,6 +46,7 @@ export interface Product {
   featured?: boolean;
   displayOrder?: number;
   dropTag?: string;
+  releaseAt?: string;
   imageUrl?: string;
   galleryUrls?: string[];
   customSizeChart?: ProductCustomSizeChart;
@@ -124,6 +125,8 @@ export interface PromoCode {
   type: 'percent' | 'fixed';
   value: number;
   minSubtotal?: number;
+  expiresAt?: string;
+  maxUses?: number;
   active: boolean;
 }
 
