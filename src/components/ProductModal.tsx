@@ -132,7 +132,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                     type="button"
                     onClick={() => setActivePhotoIndex(idx)}
                     aria-label={`${product.name} зураг ${idx + 1}`}
-                    className={`h-14 w-14 shrink-0 overflow-hidden rounded border bg-[radial-gradient(circle_at_50%_40%,rgba(74,58,240,0.28),#050512)] p-1 transition-all cursor-pointer ${
+                    className={`h-14 w-14 shrink-0 overflow-hidden rounded border bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-1 transition-all cursor-pointer ${
                       selected
                         ? 'border-[#8E82FA] ring-1 ring-[#8E82FA]'
                         : 'border-[rgba(132,124,250,0.22)] opacity-75 hover:opacity-100'

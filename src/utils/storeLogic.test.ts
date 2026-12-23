@@ -63,6 +63,7 @@ import {
   sanitizeTextOffsets,
   sanitizeTextStyles,
   sortCatalogProducts,
+  sortProductsByOption,
   syncSizeStockDraft,
   validateCheckoutForm,
   validatePromoCode,
@@ -1804,6 +1805,62 @@ test('promo code expiry dates, maxUses limits, and order usage counting enforce 
   ];
   assert.deepEqual(computePromoUsageFromOrders(sampleOrders), { VIP50: 1 });
 });
+
+test('sortProductsByOption orders products by price, createdAt timestamps, and displayOrder fallback', () => {
+  const base = {
+    description: 'Heavyweight piece',
+    fabricSpec: '520 GSM',
+    motifType: 'spike' as const,
+    garmentType: 'hoodie' as const,
+    sizes: ['M', 'L'],
+    stock: 10,
+    active: true,
+    category: 'Hoodies',
+  };
+
+  const items = [
+    { ...base, id: 'p-a', sku: 'SKU-A', name: 'Alpha', price: 180000, displayOrder: 2, createdAt: 2000 },
+    { ...base, id: 'p-b', sku: 'SKU-B', name: 'Beta', price: 95000, displayOrder: 0, createdAt: { toMillis: () => 3000 } },
+    { ...base, id: 'p-c', sku: 'SKU-C', name: 'Gamma', price: 240000, displayOrder: 1, createdAt: { seconds: 1 } },
+  ];
+
+  assert.deepEqual(
+    sortProductsByOption(items, 'featured').map((p) => p.id),
+    ['p-b', 'p-c', 'p-a']
+  );
+  assert.deepEqual(
+    sortProductsByOption(items, 'price_desc').map((p) => p.id),
+    ['p-c', 'p-a', 'p-b']
+  );
+  assert.deepEqual(
+    sortProductsByOption(items, 'price_asc').map((p) => p.id),
+    ['p-b', 'p-a', 'p-c']
+  );
+  assert.deepEqual(
+    sortProductsByOption(items, 'newest').map((p) => p.id),
+    ['p-b', 'p-a', 'p-c']
+  );
+  assert.deepEqual(
+    sortProductsByOption(items, 'oldest').map((p) => p.id),
+    ['p-c', 'p-a', 'p-b']
+  );
+
+  // Fallback to displayOrder when createdAt is missing
+  const noDates = [
+    { ...base, id: 'd-0', sku: 'SKU-0', name: 'Zero', price: 100000, displayOrder: 0 },
+    { ...base, id: 'd-2', sku: 'SKU-2', name: 'Two', price: 100000, displayOrder: 2 },
+    { ...base, id: 'd-1', sku: 'SKU-1', name: 'One', price: 100000, displayOrder: 1 },
+  ];
+  assert.deepEqual(
+    sortProductsByOption(noDates, 'newest').map((p) => p.id),
+    ['d-2', 'd-1', 'd-0']
+  );
+  assert.deepEqual(
+    sortProductsByOption(noDates, 'oldest').map((p) => p.id),
+    ['d-0', 'd-1', 'd-2']
+  );
+});
+
 
 
 

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { AlertCircle, ArrowLeft, Check, Copy, Landmark, Minus, Plus, Tag, Trash2, X } from 'lucide-react';
 import type {
   CartItem,
@@ -38,6 +39,7 @@ interface CartDrawerProps {
   products: Product[];
   storeConfig: StoreConfig;
   siteContent: SiteContent;
+  user?: User | null;
   onUpdateQty: (productId: string, size: string, delta: number) => void;
   onRemoveItem: (productId: string, size: string) => void;
   onSubmitOrder: (form: CheckoutFormInput) => Promise<Order>;
@@ -53,6 +55,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   products,
   storeConfig,
   siteContent,
+  user,
   onUpdateQty,
   onRemoveItem,
   onSubmitOrder,
@@ -95,6 +98,23 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     extraNote: '',
   });
   const [addressErrors, setAddressErrors] = useState<DeliveryAddressErrors>({});
+
+  useEffect(() => {
+    if (!user) return;
+    const displayName = user.displayName?.trim() ?? '';
+    const email = user.email?.trim() ?? '';
+    if (!displayName && !email) return;
+    setForm((prev) => {
+      const nextName = prev.customerName.trim() ? prev.customerName : displayName;
+      const nextEmail = prev.customerEmail.trim() ? prev.customerEmail : email;
+      if (nextName === prev.customerName && nextEmail === prev.customerEmail) return prev;
+      return {
+        ...prev,
+        customerName: nextName,
+        customerEmail: nextEmail,
+      };
+    });
+  }, [user, isOpen]);
 
   if (!isOpen) return null;
 
@@ -323,7 +343,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     const atLimit = maxAvail !== null && item.quantity >= maxAvail;
                     return (
                       <li key={`${item.productId}-${item.size}`} className="flex gap-4 py-4">
-                        <div className="flex h-20 w-16 shrink-0 items-center justify-center overflow-hidden rounded border border-[rgba(132,124,250,0.22)] bg-[radial-gradient(circle_at_50%_40%,rgba(74,58,240,0.28),#050512)] p-1">
+                        <div className="flex h-20 w-16 shrink-0 items-center justify-center overflow-hidden rounded border border-[rgba(132,124,250,0.22)] bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-1">
                           {item.imageUrl ? (
                             <img
                               src={item.imageUrl}

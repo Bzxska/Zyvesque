@@ -44,7 +44,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
       hasVisibleText(siteContent.featuredRemainingSuffix));
 
   return (
-    <section id="collection" className="mx-auto max-w-[1280px] px-6 py-10 lg:py-12">
+    <section id="collection" className="mx-auto max-w-[1280px] px-4 py-10 sm:px-6 lg:py-12">
       {(hasKicker || hasTitle || hasViewAll) && (
         <div className="flex flex-col justify-between gap-6 border-b border-[rgba(132,124,250,0.18)] pb-6 sm:flex-row sm:items-end">
           {(hasKicker || hasTitle) && (
@@ -93,7 +93,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
         </div>
       )}
 
-      <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+      <div className="mt-8 grid grid-cols-2 gap-3 sm:gap-5 md:gap-6 lg:grid-cols-3">
         {featuredProducts.map((product) => {
           const totalStock = getTotalProductStock(product);
           const outOfStock = isProductOutOfStock(product);
@@ -113,42 +113,42 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
                   motifType={product.motifType}
                   imageUrl={product.imageUrl}
                   alt={product.name}
-                  className="h-72 w-full border-b border-[rgba(132,124,250,0.16)]"
+                  className="aspect-[6/5] w-full border-b border-[rgba(132,124,250,0.16)] sm:aspect-auto sm:h-56 lg:h-[250px]"
                 />
               </button>
 
-              <div className="flex flex-1 flex-col justify-between p-5">
-                <div>
-                  <div className="flex items-center gap-2 text-xs text-[#9B9BC2]">
-                    <span>{getCategoryLabel(product.category, siteContent, categories)}</span>
+              <div className="flex flex-1 flex-col justify-between p-2.5 sm:p-3.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-[#9B9BC2] sm:text-[11px]">
+                    <span className="truncate">{getCategoryLabel(product.category, siteContent, categories)}</span>
                     {product.dropTag && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-[#A9A0FF]">{product.dropTag}</span>
+                        <span className="truncate text-[#A9A0FF]">{product.dropTag}</span>
                       </>
                     )}
                   </div>
-                  <h3 className="mt-2 text-base font-semibold text-[#F2F0FA]">
+                  <h3 className="mt-1 text-[13px] font-semibold leading-tight text-[#F2F0FA] sm:text-[15px]">
                     <button
                       type="button"
                       onClick={() => onInspectProduct(product)}
-                      className="text-left hover:text-[#A9A0FF] transition-colors cursor-pointer"
+                      className="line-clamp-1 text-left hover:text-[#A9A0FF] transition-colors cursor-pointer"
                     >
                       {product.name}
                     </button>
                   </h3>
-                  <p className="mt-1 text-xs text-[#9B9BC2]">{product.fabricSpec}</p>
+                  <p className="mt-0.5 line-clamp-1 text-[11px] text-[#9B9BC2]">{product.fabricSpec}</p>
                 </div>
 
-                <div className="mt-5 flex items-center justify-between gap-3 border-t border-[rgba(132,124,250,0.14)] pt-4">
-                    <div>
-                      <p className="font-mono-data text-base font-semibold text-[#F2F0FA]">
+                <div className="mt-2 flex flex-col gap-2 border-t border-[rgba(132,124,250,0.14)] pt-2 sm:mt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:pt-2.5">
+                    <div className="min-w-0">
+                      <p className="font-mono-data text-sm font-semibold leading-tight text-[#F2F0FA] sm:text-[15px]">
                         {formatCurrency(product.price)}
                       </p>
                       {(outOfStock
                         ? hasVisibleText(siteContent.productOutOfStockLabel)
                         : hasVisibleText(siteContent.productStockLeftSuffix)) && (
-                        <p className="text-[11px] text-[#9B9BC2]">
+                        <p className="text-[10px] leading-tight text-[#9B9BC2] sm:text-[11px]">
                           {outOfStock ? (
                             <EditableText field="productOutOfStockLabel" />
                           ) : (
@@ -159,47 +159,29 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
                         </p>
                       )}
                     </div>
-                    <div className="flex items-center gap-2">
-                      {hasVisibleText(siteContent.productDetailBtn) && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            if (isEditMode) {
-                              e.preventDefault();
-                              selectField('productDetailBtn');
-                              return;
-                            }
-                            onInspectProduct(product);
-                          }}
-                          className="rounded border border-[rgba(132,124,250,0.24)] px-3 py-1.5 text-xs font-medium text-[#F2F0FA] hover:border-[#8E82FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          <EditableText field="productDetailBtn" />
-                        </button>
-                      )}
-                      {(outOfStock
-                        ? hasVisibleText(siteContent.productOutOfStockLabel)
-                        : hasVisibleText(siteContent.productAddBtn)) && (
-                        <button
-                          type="button"
-                          disabled={!isEditMode && outOfStock}
-                          onClick={(e) => {
-                            if (isEditMode) {
-                              e.preventDefault();
-                              selectField(outOfStock ? 'productOutOfStockLabel' : 'productAddBtn');
-                              return;
-                            }
-                            onQuickAdd(product);
-                          }}
-                          className="rounded bg-[#8E82FA] px-3.5 py-1.5 text-xs font-semibold text-[#04030D] hover:bg-[#B8B0FF] disabled:cursor-not-allowed disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {outOfStock ? (
-                            <EditableText field="productOutOfStockLabel" />
-                          ) : (
-                            <EditableText field="productAddBtn" />
-                          )}
-                        </button>
-                      )}
-                    </div>
+                    {(outOfStock
+                      ? hasVisibleText(siteContent.productOutOfStockLabel)
+                      : hasVisibleText(siteContent.productAddBtn)) && (
+                      <button
+                        type="button"
+                        disabled={!isEditMode && outOfStock}
+                        onClick={(e) => {
+                          if (isEditMode) {
+                            e.preventDefault();
+                            selectField(outOfStock ? 'productOutOfStockLabel' : 'productAddBtn');
+                            return;
+                          }
+                          onQuickAdd(product);
+                        }}
+                        className="w-full rounded bg-[#8E82FA] px-2 py-1.5 text-center text-[11px] font-semibold text-[#04030D] hover:bg-[#B8B0FF] disabled:cursor-not-allowed disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer sm:w-auto sm:px-3.5 sm:text-xs"
+                      >
+                        {outOfStock ? (
+                          <EditableText field="productOutOfStockLabel" />
+                        ) : (
+                          <EditableText field="productAddBtn" />
+                        )}
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>

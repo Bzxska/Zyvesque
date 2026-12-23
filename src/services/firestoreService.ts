@@ -209,6 +209,8 @@ export function subscribeProducts(
             : undefined,
           customSizeChart: sanitizeCustomSizeChart(data.customSizeChart),
           active: Boolean(data.active ?? true),
+          createdAt: data.createdAt ? toMillis(data.createdAt) : undefined,
+          updatedAt: data.updatedAt ? toMillis(data.updatedAt) : undefined,
         };
       });
       onData(sortCatalogProducts(list));

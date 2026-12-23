@@ -885,6 +885,72 @@ export function sortCatalogProducts(products: Product[]): Product[] {
   });
 }
 
+function getProductCreatedMs(product: Product): number | null {
+  const raw = product.createdAt;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    'toMillis' in raw &&
+    typeof (raw as { toMillis: () => number }).toMillis === 'function'
+  ) {
+    const ms = (raw as { toMillis: () => number }).toMillis();
+    if (Number.isFinite(ms)) return ms;
+  }
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    'seconds' in raw &&
+    typeof (raw as { seconds: number }).seconds === 'number'
+  ) {
+    return (raw as { seconds: number }).seconds * 1000;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (typeof product.releaseAt === 'string' && product.releaseAt.trim()) {
+    const parsed = Date.parse(product.releaseAt);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+export function sortProductsByOption(
+  products: Product[],
+  sortBy: 'featured' | 'price_desc' | 'price_asc' | 'newest' | 'oldest'
+): Product[] {
+  if (sortBy === 'featured') return sortCatalogProducts(products);
+
+  return [...products].sort((a, b) => {
+    const orderA = typeof a.displayOrder === 'number' ? a.displayOrder : Number.MAX_SAFE_INTEGER;
+    const orderB = typeof b.displayOrder === 'number' ? b.displayOrder : Number.MAX_SAFE_INTEGER;
+
+    if (sortBy === 'price_desc') {
+      if (b.price !== a.price) return b.price - a.price;
+      return orderA - orderB;
+    }
+
+    if (sortBy === 'price_asc') {
+      if (a.price !== b.price) return a.price - b.price;
+      return orderA - orderB;
+    }
+
+    const timeA = getProductCreatedMs(a);
+    const timeB = getProductCreatedMs(b);
+
+    if (timeA !== null && timeB !== null && timeA !== timeB) {
+      return sortBy === 'newest' ? timeB - timeA : timeA - timeB;
+    }
+
+    if (orderA !== orderB) {
+      return sortBy === 'newest' ? orderB - orderA : orderA - orderB;
+    }
+
+    return 0;
+  });
+}
+
 export function getFeaturedProducts(
   products: Product[],
   count = 3,

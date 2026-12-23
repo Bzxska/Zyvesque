@@ -11,6 +11,194 @@ interface GarmentVisualProps {
   className?: string;
 }
 
+const trimmedImageCache = new Map<string, string>();
+
+function colorDist(
+  r1: number,
+  g1: number,
+  b1: number,
+  r2: number,
+  g2: number,
+  b2: number
+): number {
+  const dr = r1 - r2;
+  const dg = g1 - g2;
+  const db = b1 - b2;
+  return Math.sqrt(dr * dr + dg * dg + db * db);
+}
+
+/**
+ * Automatically trims excessive empty transparent or uniform solid margins
+ * baked into garment cutouts so every clothing piece fills its frame cleanly.
+ */
+function computeTrimmedImageUrl(img: HTMLImageElement, cacheKey: string): string {
+  const cached = trimmedImageCache.get(cacheKey);
+  if (cached) return cached;
+
+  const naturalW = img.naturalWidth || img.width;
+  const naturalH = img.naturalHeight || img.height;
+  if (!naturalW || !naturalH) return cacheKey;
+
+  const sampleMax = 360;
+  const sampleScale = Math.min(1, sampleMax / Math.max(naturalW, naturalH));
+  const sw = Math.max(1, Math.round(naturalW * sampleScale));
+  const sh = Math.max(1, Math.round(naturalH * sampleScale));
+
+  const sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = sw;
+  sampleCanvas.height = sh;
+  const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+  if (!sctx) return cacheKey;
+
+  let data: Uint8ClampedArray;
+  try {
+    sctx.drawImage(img, 0, 0, sw, sh);
+    data = sctx.getImageData(0, 0, sw, sh).data;
+  } catch {
+    // Cross-origin tainted canvas: keep original image safely
+    trimmedImageCache.set(cacheKey, cacheKey);
+    return cacheKey;
+  }
+
+  let borderTransparentCount = 0;
+  let borderTotal = 0;
+  for (let x = 0; x < sw; x += 1) {
+    borderTotal += 2;
+    if (data[x * 4 + 3] < 24) borderTransparentCount += 1;
+    if (data[((sh - 1) * sw + x) * 4 + 3] < 24) borderTransparentCount += 1;
+  }
+  for (let y = 1; y < sh - 1; y += 1) {
+    borderTotal += 2;
+    if (data[y * sw * 4 + 3] < 24) borderTransparentCount += 1;
+    if (data[(y * sw + (sw - 1)) * 4 + 3] < 24) borderTransparentCount += 1;
+  }
+
+  const useAlphaTrim = borderTransparentCount / Math.max(1, borderTotal) > 0.7;
+
+  let minX = sw;
+  let minY = sh;
+  let maxX = -1;
+  let maxY = -1;
+
+  if (useAlphaTrim) {
+    for (let y = 0; y < sh; y += 1) {
+      for (let x = 0; x < sw; x += 1) {
+        if (data[(y * sw + x) * 4 + 3] > 20) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+  } else {
+    // Detect uniform solid studio backdrop (white/black/gray flat-lays)
+    const corners: Array<[number, number, number]> = [
+      [0, 0, 0],
+      [sw - 1, 0, 0],
+      [0, sh - 1, 0],
+      [sw - 1, sh - 1, 0],
+    ].map(([cx, cy]) => {
+      const off = (cy * sw + cx) * 4;
+      return [data[off], data[off + 1], data[off + 2]];
+    });
+
+    const ref = corners[0];
+    const cornersMatch = corners.every((c) => colorDist(c[0], c[1], c[2], ref[0], ref[1], ref[2]) <= 26);
+    if (!cornersMatch) {
+      trimmedImageCache.set(cacheKey, cacheKey);
+      return cacheKey;
+    }
+
+    let uniformBorderCount = 0;
+    for (let x = 0; x < sw; x += 1) {
+      const top = x * 4;
+      const bot = ((sh - 1) * sw + x) * 4;
+      if (colorDist(data[top], data[top + 1], data[top + 2], ref[0], ref[1], ref[2]) <= 28) {
+        uniformBorderCount += 1;
+      }
+      if (colorDist(data[bot], data[bot + 1], data[bot + 2], ref[0], ref[1], ref[2]) <= 28) {
+        uniformBorderCount += 1;
+      }
+    }
+    for (let y = 1; y < sh - 1; y += 1) {
+      const left = y * sw * 4;
+      const right = (y * sw + (sw - 1)) * 4;
+      if (colorDist(data[left], data[left + 1], data[left + 2], ref[0], ref[1], ref[2]) <= 28) {
+        uniformBorderCount += 1;
+      }
+      if (colorDist(data[right], data[right + 1], data[right + 2], ref[0], ref[1], ref[2]) <= 28) {
+        uniformBorderCount += 1;
+      }
+    }
+
+    if (uniformBorderCount / Math.max(1, borderTotal) < 0.88) {
+      trimmedImageCache.set(cacheKey, cacheKey);
+      return cacheKey;
+    }
+
+    for (let y = 0; y < sh; y += 1) {
+      for (let x = 0; x < sw; x += 1) {
+        const off = (y * sw + x) * 4;
+        if (colorDist(data[off], data[off + 1], data[off + 2], ref[0], ref[1], ref[2]) > 26) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+  }
+
+  if (maxX <= minX || maxY <= minY) {
+    trimmedImageCache.set(cacheKey, cacheKey);
+    return cacheKey;
+  }
+
+  const contentW = maxX - minX + 1;
+  const contentH = maxY - minY + 1;
+  const wRatio = contentW / sw;
+  const hRatio = contentH / sh;
+
+  // Skip trimming if already tight or if detection looks like a tiny speck
+  if ((wRatio > 0.92 && hRatio > 0.92) || wRatio < 0.14 || hRatio < 0.14) {
+    trimmedImageCache.set(cacheKey, cacheKey);
+    return cacheKey;
+  }
+
+  const invScale = 1 / sampleScale;
+  const padX = Math.round(contentW * invScale * 0.025);
+  const padY = Math.round(contentH * invScale * 0.025);
+  const cropX = Math.max(0, Math.floor(minX * invScale) - padX);
+  const cropY = Math.max(0, Math.floor(minY * invScale) - padY);
+  const cropRight = Math.min(naturalW, Math.ceil((maxX + 1) * invScale) + padX);
+  const cropBottom = Math.min(naturalH, Math.ceil((maxY + 1) * invScale) + padY);
+  const cropW = Math.max(1, cropRight - cropX);
+  const cropH = Math.max(1, cropBottom - cropY);
+
+  const outMax = 900;
+  const outScale = Math.min(1, outMax / Math.max(cropW, cropH));
+  const outW = Math.max(1, Math.round(cropW * outScale));
+  const outH = Math.max(1, Math.round(cropH * outScale));
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = outW;
+  outCanvas.height = outH;
+  const octx = outCanvas.getContext('2d');
+  if (!octx) return cacheKey;
+
+  try {
+    octx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
+    const trimmedUrl = outCanvas.toDataURL(useAlphaTrim ? 'image/webp' : 'image/jpeg', 0.9);
+    const result = trimmedUrl.startsWith('data:image/') ? trimmedUrl : cacheKey;
+    trimmedImageCache.set(cacheKey, result);
+    return result;
+  } catch {
+    trimmedImageCache.set(cacheKey, cacheKey);
+    return cacheKey;
+  }
+}
+
 export const GarmentVisual: React.FC<GarmentVisualProps> = ({
   garmentType,
   motifType,
@@ -20,10 +208,26 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
   className = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const [displaySrc, setDisplaySrc] = useState<string | undefined>(() =>
+    imageUrl ? trimmedImageCache.get(imageUrl) ?? imageUrl : undefined
+  );
 
   useEffect(() => {
     setImgFailed(false);
+    if (!imageUrl) {
+      setDisplaySrc(undefined);
+      return;
+    }
+    setDisplaySrc(trimmedImageCache.get(imageUrl) ?? imageUrl);
   }, [imageUrl]);
+
+  const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    if (!imageUrl || trimmedImageCache.has(imageUrl)) return;
+    const trimmed = computeTrimmedImageUrl(e.currentTarget, imageUrl);
+    if (trimmed !== imageUrl) {
+      setDisplaySrc(trimmed);
+    }
+  };
 
   if (mode === 'motif') {
     return (
@@ -44,22 +248,27 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
     );
   }
 
-  if (imageUrl && imageUrl.trim().length > 0 && !imgFailed) {
+  if (displaySrc && displaySrc.trim().length > 0 && !imgFailed) {
     return (
       <div
-        className={`relative flex items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_50%_38%,rgba(74,58,240,0.22),#060616_74%)] ${className}`}
+        className={`relative flex items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] ${className}`}
       >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#040410]/90 via-[#040410]/25 to-transparent"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_46%,rgba(148,140,255,0.2)_0%,transparent_54%)]"
         />
-        <div className="relative z-10 flex h-full w-full items-center justify-center p-5">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[#04040E]/70 to-transparent"
+        />
+        <div className="relative z-10 flex h-full w-full items-center justify-center p-3 sm:p-4">
           <img
-            src={imageUrl}
+            src={displaySrc}
             alt={alt}
             referrerPolicy="no-referrer"
+            onLoad={handleImageLoad}
             onError={() => setImgFailed(true)}
-            className="h-full w-full object-contain drop-shadow-[0_22px_30px_rgba(0,0,0,0.75)] transition-transform duration-300 group-hover:scale-[1.03]"
+            className="h-full w-full object-contain drop-shadow-[0_16px_26px_rgba(2,2,10,0.65)] transition-transform duration-300 group-hover:scale-[1.04]"
           />
         </div>
       </div>
@@ -68,14 +277,18 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
 
   return (
     <div
-      className={`relative flex items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_50%_38%,rgba(74,58,240,0.22),#060616_74%)] ${className}`}
+      className={`relative flex items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] ${className}`}
     >
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#040410]/90 to-transparent"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_46%,rgba(148,140,255,0.2)_0%,transparent_54%)]"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[#04040E]/70 to-transparent"
       />
 
-      <div className="relative z-10 flex h-full w-full items-center justify-center p-5">
+      <div className="relative z-10 flex h-full w-full items-center justify-center p-3 sm:p-4">
         <GarmentSilhouette garmentType={garmentType} motifType={motifType} alt={alt} />
       </div>
     </div>
@@ -89,10 +302,10 @@ const GarmentSilhouette: React.FC<{
 }> = ({ garmentType, motifType, alt }) => {
   if (garmentType === 'cargo') {
     return (
-      <div className="relative flex h-full max-h-[244px] w-full items-center justify-center">
+      <div className="relative flex h-full w-full items-center justify-center">
         <svg
-          viewBox="0 0 240 260"
-          className="h-full max-h-[244px] w-auto drop-shadow-[0_22px_30px_rgba(0,0,0,0.75)]"
+          viewBox="38 18 164 224"
+          className="h-full w-full object-contain drop-shadow-[0_22px_30px_rgba(0,0,0,0.75)] transition-transform duration-300 group-hover:scale-[1.04]"
           role="img"
           aria-label={alt}
         >
@@ -118,8 +331,8 @@ const GarmentSilhouette: React.FC<{
           <line x1="57" y1="130" x2="105" y2="130" stroke="#5D52CC" strokeWidth="1.2" />
           <line x1="135" y1="130" x2="183" y2="130" stroke="#5D52CC" strokeWidth="1.2" />
         </svg>
-        <div className="pointer-events-none absolute -translate-x-7 translate-y-4">
-          <MotifRenderer motifType={motifType} className="h-11 w-11 opacity-90" />
+        <div className="pointer-events-none absolute flex h-[18%] w-[18%] -translate-x-[68%] translate-y-[26%] items-center justify-center">
+          <MotifRenderer motifType={motifType} className="h-full w-full opacity-90" />
         </div>
       </div>
     );
@@ -127,10 +340,10 @@ const GarmentSilhouette: React.FC<{
 
   if (garmentType === 'cap' || garmentType === 'beanie') {
     return (
-      <div className="relative flex h-full max-h-[210px] w-full items-center justify-center">
+      <div className="relative flex h-full w-full items-center justify-center">
         <svg
-          viewBox="0 0 240 220"
-          className="h-full max-h-[210px] w-auto drop-shadow-[0_22px_30px_rgba(0,0,0,0.75)]"
+          viewBox="24 62 200 112"
+          className="h-full w-full object-contain drop-shadow-[0_22px_30px_rgba(0,0,0,0.75)] transition-transform duration-300 group-hover:scale-[1.04]"
           role="img"
           aria-label={alt}
         >
@@ -149,8 +362,8 @@ const GarmentSilhouette: React.FC<{
           <path d="M52 132 Q120 144 188 132" fill="none" stroke="#786BF8" strokeWidth="1.2" opacity="0.6" />
           <path d="M90 74 Q120 120 150 74" fill="none" stroke="#3E3978" strokeWidth="1.25" />
         </svg>
-        <div className="pointer-events-none absolute -translate-y-2">
-          <MotifRenderer motifType={motifType} className="h-14 w-14 opacity-95" />
+        <div className="pointer-events-none absolute flex h-[24%] w-[24%] -translate-y-[16%] items-center justify-center">
+          <MotifRenderer motifType={motifType} className="h-full w-full opacity-95" />
         </div>
       </div>
     );
@@ -158,10 +371,10 @@ const GarmentSilhouette: React.FC<{
 
   if (garmentType === 'tee') {
     return (
-      <div className="relative flex h-full max-h-[244px] w-full items-center justify-center">
+      <div className="relative flex h-full w-full items-center justify-center">
         <svg
-          viewBox="0 0 260 260"
-          className="h-full max-h-[244px] w-auto drop-shadow-[0_22px_30px_rgba(0,0,0,0.75)]"
+          viewBox="20 26 220 214"
+          className="h-full w-full object-contain drop-shadow-[0_22px_30px_rgba(0,0,0,0.75)] transition-transform duration-300 group-hover:scale-[1.04]"
           role="img"
           aria-label={alt}
         >
@@ -181,8 +394,8 @@ const GarmentSilhouette: React.FC<{
           <path d="M102 34 C112 54, 148 54, 158 34" fill="none" stroke="#6B5EE0" strokeWidth="3.5" />
           <line x1="75" y1="224" x2="185" y2="224" stroke="#312D63" strokeWidth="1" strokeDasharray="3 2" />
         </svg>
-        <div className="pointer-events-none absolute translate-y-1">
-          <MotifRenderer motifType={motifType} className="h-24 w-24 opacity-95" />
+        <div className="pointer-events-none absolute flex h-[34%] w-[34%] translate-y-[4%] items-center justify-center">
+          <MotifRenderer motifType={motifType} className="h-full w-full opacity-95" />
         </div>
       </div>
     );
@@ -190,10 +403,10 @@ const GarmentSilhouette: React.FC<{
 
   const isJacket = garmentType === 'jacket';
   return (
-    <div className="relative flex h-full max-h-[244px] w-full items-center justify-center">
+    <div className="relative flex h-full w-full items-center justify-center">
       <svg
-        viewBox="0 0 260 260"
-        className="h-full max-h-[244px] w-auto drop-shadow-[0_22px_30px_rgba(0,0,0,0.75)]"
+        viewBox="18 12 224 228"
+        className="h-full w-full object-contain drop-shadow-[0_22px_30px_rgba(0,0,0,0.75)] transition-transform duration-300 group-hover:scale-[1.04]"
         role="img"
         aria-label={alt}
       >
@@ -236,8 +449,8 @@ const GarmentSilhouette: React.FC<{
           </>
         )}
       </svg>
-      <div className="pointer-events-none absolute -translate-y-1">
-        <MotifRenderer motifType={motifType} className="h-24 w-24 opacity-95" />
+      <div className="pointer-events-none absolute flex h-[32%] w-[32%] translate-y-[4%] items-center justify-center">
+        <MotifRenderer motifType={motifType} className="h-full w-full opacity-95" />
       </div>
     </div>
   );

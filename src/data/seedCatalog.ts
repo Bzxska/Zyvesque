@@ -57,7 +57,7 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
   navTracker: 'Захиалга',
   navAdmin: 'Админ',
   navCartLabel: 'Сагс',
-  footerTagline: "N47°55'06.680'' E106°54'14.693''\n2026 @Zyvesque Garmets.",
+  footerTagline: "N47°55'06.680'' E106°54'14.693''\n2026 @Zyvesque Garments.",
   instagramHandle: '@zyvesque',
   instagramUrl: 'https://instagram.com/zyvesque',
 
@@ -96,7 +96,7 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
   collectionTitle: 'Бүх',
   collectionScript: 'Цуглуулга',
   collectionSubtitle:
-    'Монголд загварчилж урласан ZYVESQUE брэндийн анхны цуглуулгын бүх хувцас болон хязгаарлагдмал тоотой загваруудыг ангиллаар шүүн сонгож шууд банкны шилжүүлгээр захиалаарай.',
+    'Улаанбаатарын шөнөөс ургаж, ганц удаагийн цөөн тоогоор бүтсэн. Хүнд даавуу, хурц эсгүүр — өөрийн тэмдгээ үлдээх загварууд.',
   collectionBackHomeLabel: 'Нүүр хуудас руу буцах',
   collectionCountPrefix: 'Нийт',
   collectionResultPrefix: 'Илэрц',

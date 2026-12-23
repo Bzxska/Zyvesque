@@ -315,7 +315,7 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                         : 'border-[rgba(132,124,250,0.2)] bg-[#050512] text-[#F2F0FA] hover:border-[#8E82FA]'
                     }`}
                   >
-                    <div className="flex h-12 w-11 shrink-0 items-center justify-center overflow-hidden rounded border border-[rgba(132,124,250,0.22)] bg-[radial-gradient(circle_at_50%_38%,rgba(74,58,240,0.28),#060616_74%)] p-1">
+                    <div className="flex h-12 w-11 shrink-0 items-center justify-center overflow-hidden rounded border border-[rgba(132,124,250,0.22)] bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-1">
                       {product.imageUrl ? (
                         <img
                           src={product.imageUrl}
@@ -373,7 +373,7 @@ export const SizingPage: React.FC<SizingPageProps> = ({
 
             {selectedProduct && (
               <div className="mt-4 flex items-center gap-3.5 rounded-md border border-[rgba(132,124,250,0.24)] bg-[#060616]/90 p-3.5">
-                <div className="flex h-16 w-14 shrink-0 items-center justify-center overflow-hidden rounded border border-[rgba(132,124,250,0.22)] bg-[radial-gradient(circle_at_50%_38%,rgba(74,58,240,0.28),#060616_74%)] p-1">
+                <div className="flex h-16 w-14 shrink-0 items-center justify-center overflow-hidden rounded border border-[rgba(132,124,250,0.22)] bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-1">
                   {selectedProduct.imageUrl ? (
                     <img
                       src={selectedProduct.imageUrl}

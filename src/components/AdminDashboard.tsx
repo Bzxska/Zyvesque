@@ -3049,7 +3049,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </p>
 
                       <div className="mt-3 flex items-start gap-4">
-                        <div className="flex h-28 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[rgba(132,124,250,0.28)] bg-[radial-gradient(circle_at_50%_38%,rgba(74,58,240,0.28),#060616_74%)] p-1.5">
+                        <div className="flex h-28 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[rgba(132,124,250,0.28)] bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-1.5">
                           {productDraft.imageUrl ? (
                             <img
                               src={productDraft.imageUrl}
@@ -3216,7 +3216,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               key={`${url.slice(0, 24)}-${idx}`}
                               className={`overflow-hidden rounded-lg border ${t.panel}`}
                             >
-                              <div className="flex h-20 w-full items-center justify-center bg-[radial-gradient(circle_at_50%_38%,rgba(74,58,240,0.28),#060616_74%)] p-1">
+                              <div className="flex h-20 w-full items-center justify-center bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-1">
                                 <img
                                   src={url}
                                   alt={`Цомгийн зураг ${idx + 1}`}
@@ -4171,7 +4171,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </div>
                           </td>
                           <td className="px-4 py-3">
-                            <div className="flex h-12 w-10 items-center justify-center overflow-hidden rounded-md border border-[rgba(132,124,250,0.24)] bg-[radial-gradient(circle_at_50%_38%,rgba(74,58,240,0.28),#060616_74%)] p-0.5">
+                            <div className="flex h-12 w-10 items-center justify-center overflow-hidden rounded-md border border-[rgba(132,124,250,0.24)] bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-0.5">
                               {product.imageUrl ? (
                                 <img
                                   src={product.imageUrl}

@@ -8,6 +8,7 @@ import { DropCountdownBanner } from './components/DropCountdownBanner';
 import { Header } from './components/Header';
 import { HeroSection } from './components/HeroSection';
 import { LookbookSection } from './components/LookbookSection';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { OrderTrackerModal } from './components/OrderTrackerModal';
 import { ProductGrid } from './components/ProductGrid';
 import { ProductModal } from './components/ProductModal';
@@ -52,6 +53,7 @@ import type {
   OrderStatus,
   Product,
   ProductCategory,
+  ProductSortOption,
   SiteContent,
   StoreCategory,
   StoreConfig,
@@ -72,6 +74,7 @@ import {
   resolveStoreCategories,
   resolveStoreSizeCharts,
   savePersistedCart,
+  sortProductsByOption,
 } from './utils/storeLogic';
 
 function isAdminLocation(): boolean {
@@ -109,6 +112,7 @@ export default function App() {
   const [dropClockMs, setDropClockMs] = useState(() => Date.now());
   const [storeConfig, setStoreConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
   const [selectedCategory, setSelectedCategory] = useState<'All' | ProductCategory>('All');
+  const [sortBy, setSortBy] = useState<ProductSortOption>('featured');
   const [searchQuery, setSearchQuery] = useState('');
   const [inspectedProduct, setInspectedProduct] = useState<Product | null>(null);
 
@@ -331,15 +335,14 @@ export default function App() {
     [products, dropClockMs]
   );
 
-  const visibleProducts = useMemo(
-    () =>
-      filterProducts(products, {
-        category: selectedCategory,
-        query: searchQuery,
-        nowMs: dropClockMs,
-      }),
-    [products, selectedCategory, searchQuery, dropClockMs]
-  );
+  const visibleProducts = useMemo(() => {
+    const filtered = filterProducts(products, {
+      category: selectedCategory,
+      query: searchQuery,
+      nowMs: dropClockMs,
+    });
+    return sortProductsByOption(filtered, sortBy);
+  }, [products, selectedCategory, searchQuery, sortBy, dropClockMs]);
 
   const cartCount = useMemo(
     () => cart.reduce((acc, item) => acc + item.quantity, 0),
@@ -437,7 +440,11 @@ export default function App() {
   const handleSignInGoogle = async (): Promise<User | null> => {
     setAuthError(null);
     try {
-      return await signInWithGoogle();
+      const signedInUser = await signInWithGoogle();
+      const label = signedInUser.displayName?.split(' ')[0] || signedInUser.email || 'Хэрэглэгч';
+      setBagToast(`${label} — амжилттай нэвтэрлээ`);
+      setTimeout(() => setBagToast(null), 2600);
+      return signedInUser;
     } catch (err) {
       const code =
         err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
@@ -453,6 +460,13 @@ export default function App() {
       }
       return null;
     }
+  };
+
+  const handleSignOut = async (): Promise<void> => {
+    setAuthError(null);
+    await signOutUser();
+    setBagToast('Бүртгэлээс гарлаа');
+    setTimeout(() => setBagToast(null), 2200);
   };
 
   const handleSubmitOrder = async (form: CheckoutFormInput): Promise<Order> => {
@@ -583,6 +597,7 @@ export default function App() {
         storeConfig={storeConfig}
         storeCategories={storeCategories}
         selectedCategory={selectedCategory}
+        sortBy={sortBy}
         searchQuery={searchQuery}
         cart={cart}
         cartCount={cartCount}
@@ -594,8 +609,11 @@ export default function App() {
         isTrackerOpen={isTrackerOpen}
         bagToast={bagToast}
         user={user}
+        isAdmin={isAdmin}
+        authError={authError}
         combinedCustomerOrders={combinedCustomerOrders}
         onSelectCategory={setSelectedCategory}
+        onSortChange={setSortBy}
         onSearchChange={setSearchQuery}
         onInspectProduct={setInspectedProduct}
         onQuickAdd={(p) => handleAddToBag(p, getFirstAvailableSize(p))}
@@ -610,8 +628,11 @@ export default function App() {
         onCloseTracker={() => setIsTrackerOpen(false)}
         onOpenCollectionPage={openCollectionPage}
         onOpenSizingPage={openSizingPage}
+        onOpenAdmin={handleExitVisualEditorToAdmin}
         onBackHome={backToStorefront}
         onSignInGoogle={handleSignInGoogle}
+        onSignOut={handleSignOut}
+        onDismissAuthError={() => setAuthError(null)}
         onSubmitOrder={handleSubmitOrder}
       />
     </VisualEditorProvider>
@@ -625,6 +646,7 @@ interface StorefrontShellProps {
   storeConfig: StoreConfig;
   storeCategories: StoreCategory[];
   selectedCategory: 'All' | ProductCategory;
+  sortBy: ProductSortOption;
   searchQuery: string;
   cart: CartItem[];
   cartCount: number;
@@ -636,8 +658,11 @@ interface StorefrontShellProps {
   isTrackerOpen: boolean;
   bagToast: string | null;
   user: User | null;
+  isAdmin: boolean;
+  authError: string | null;
   combinedCustomerOrders: Order[];
   onSelectCategory: (cat: 'All' | ProductCategory) => void;
+  onSortChange: (sort: ProductSortOption) => void;
   onSearchChange: (q: string) => void;
   onInspectProduct: (p: Product | null) => void;
   onQuickAdd: (p: Product) => void;
@@ -652,8 +677,11 @@ interface StorefrontShellProps {
   onCloseTracker: () => void;
   onOpenCollectionPage: () => void;
   onOpenSizingPage: () => void;
+  onOpenAdmin: () => void;
   onBackHome: (sectionId?: string) => void;
   onSignInGoogle: () => Promise<User | null>;
+  onSignOut: () => Promise<void>;
+  onDismissAuthError: () => void;
   onSubmitOrder: (form: CheckoutFormInput) => Promise<Order>;
 }
 
@@ -664,6 +692,7 @@ function StorefrontShell({
   storeConfig,
   storeCategories,
   selectedCategory,
+  sortBy,
   searchQuery,
   cart,
   cartCount,
@@ -675,8 +704,11 @@ function StorefrontShell({
   isTrackerOpen,
   bagToast,
   user,
+  isAdmin,
+  authError,
   combinedCustomerOrders,
   onSelectCategory,
+  onSortChange,
   onSearchChange,
   onInspectProduct,
   onQuickAdd,
@@ -691,8 +723,11 @@ function StorefrontShell({
   onCloseTracker,
   onOpenCollectionPage,
   onOpenSizingPage,
+  onOpenAdmin,
   onBackHome,
   onSignInGoogle,
+  onSignOut,
+  onDismissAuthError,
   onSubmitOrder,
 }: StorefrontShellProps) {
   const { content: siteContent, isEditMode, selectField } = useVisualEditor();
@@ -710,11 +745,16 @@ function StorefrontShell({
           currentView={view}
           cartCount={cartCount}
           siteContent={siteContent}
+          user={user}
+          isAdmin={isAdmin}
           onOpenCart={onOpenCart}
           onOpenTracker={onOpenTracker}
           onOpenCollectionPage={onOpenCollectionPage}
           onOpenSizingPage={onOpenSizingPage}
+          onOpenAdmin={onOpenAdmin}
           onBackHome={onBackHome}
+          onSignInGoogle={onSignInGoogle}
+          onSignOut={onSignOut}
         />
 
         <main key={view} className="view-enter relative">
@@ -726,6 +766,8 @@ function StorefrontShell({
               selectedCategory={selectedCategory}
               siteContent={siteContent}
               onSelectCategory={onSelectCategory}
+              sortBy={sortBy}
+              onSortChange={onSortChange}
               searchQuery={searchQuery}
               onSearchChange={onSearchChange}
               onInspectProduct={(p) => onInspectProduct(p)}
@@ -770,7 +812,7 @@ function StorefrontShell({
           <CustomTextsLayer view={view} />
         </main>
 
-        <footer className="cosmic-panel border-t border-[rgba(132,124,250,0.2)] px-6 py-10">
+        <footer className="cosmic-panel border-t border-[rgba(132,124,250,0.2)] px-6 pt-10 pb-24 md:pb-10">
           <div className="mx-auto flex max-w-[1280px] flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
             <div>
               <ZyvesqueNavbarLogo className="h-11 w-auto" />
@@ -865,10 +907,37 @@ function StorefrontShell({
         </footer>
       </div>
 
-      {bagToast && (
+      <MobileBottomNav
+        currentView={view}
+        siteContent={siteContent}
+        isSuppressed={isCartOpen || isTrackerOpen || Boolean(inspectedProduct)}
+        onOpenTracker={onOpenTracker}
+        onOpenCollectionPage={onOpenCollectionPage}
+        onOpenSizingPage={onOpenSizingPage}
+        onBackHome={onBackHome}
+      />
+
+      {authError && (
+        <div
+          role="alert"
+          className="fixed bottom-24 left-4 right-4 z-50 flex items-start justify-between gap-3 rounded-lg border border-rose-500/40 bg-[#1B0914]/95 px-4 py-3 text-xs text-rose-100 shadow-xl backdrop-blur-xl md:bottom-5 md:left-auto md:right-5 md:max-w-sm"
+        >
+          <span>{authError}</span>
+          <button
+            type="button"
+            onClick={onDismissAuthError}
+            aria-label="Хаах"
+            className="shrink-0 font-semibold text-rose-300 hover:text-white cursor-pointer"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {bagToast && !authError && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-40 rounded-md border border-[rgba(132,124,250,0.3)] bg-[#0E0E26] px-4 py-3 text-xs font-medium text-[#F2F0FA] shadow-xl"
+          className="fixed bottom-24 right-4 z-40 rounded-md border border-[rgba(132,124,250,0.3)] bg-[#0E0E26] px-4 py-3 text-xs font-medium text-[#F2F0FA] shadow-xl md:bottom-5 md:right-5"
         >
           {bagToast}
         </div>
@@ -897,6 +966,7 @@ function StorefrontShell({
         products={products}
         storeConfig={storeConfig}
         siteContent={siteContent}
+        user={user}
         onUpdateQty={onUpdateQty}
         onRemoveItem={onRemoveItem}
         onSubmitOrder={onSubmitOrder}

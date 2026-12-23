@@ -1,5 +1,12 @@
 export type ProductCategory = string;
 
+export type ProductSortOption =
+  | 'featured'
+  | 'price_desc'
+  | 'price_asc'
+  | 'newest'
+  | 'oldest';
+
 export interface StoreCategory {
   id: string;
   label: string;
