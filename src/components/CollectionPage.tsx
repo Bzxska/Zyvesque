@@ -391,6 +391,7 @@ export const CollectionPage: React.FC<CollectionPageProps> = ({
                     garmentType={product.garmentType}
                     motifType={product.motifType}
                     imageUrl={product.imageUrl}
+                    hoverImageUrl={product.galleryUrls?.[0]}
                     alt={product.name}
                     className="aspect-[6/5] w-full border-b border-[rgba(132,124,250,0.16)] sm:aspect-auto sm:h-56 lg:h-[250px]"
                   />

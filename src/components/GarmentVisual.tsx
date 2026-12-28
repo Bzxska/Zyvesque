@@ -6,6 +6,7 @@ interface GarmentVisualProps {
   garmentType: GarmentType;
   motifType: MotifType;
   imageUrl?: string;
+  hoverImageUrl?: string;
   alt: string;
   mode?: 'garment' | 'motif';
   className?: string;
@@ -203,13 +204,18 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
   garmentType,
   motifType,
   imageUrl,
+  hoverImageUrl,
   alt,
   mode = 'garment',
   className = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const [hoverImgFailed, setHoverImgFailed] = useState(false);
   const [displaySrc, setDisplaySrc] = useState<string | undefined>(() =>
     imageUrl ? trimmedImageCache.get(imageUrl) ?? imageUrl : undefined
+  );
+  const [displayHoverSrc, setDisplayHoverSrc] = useState<string | undefined>(() =>
+    hoverImageUrl ? trimmedImageCache.get(hoverImageUrl) ?? hoverImageUrl : undefined
   );
 
   useEffect(() => {
@@ -221,11 +227,28 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
     setDisplaySrc(trimmedImageCache.get(imageUrl) ?? imageUrl);
   }, [imageUrl]);
 
+  useEffect(() => {
+    setHoverImgFailed(false);
+    if (!hoverImageUrl) {
+      setDisplayHoverSrc(undefined);
+      return;
+    }
+    setDisplayHoverSrc(trimmedImageCache.get(hoverImageUrl) ?? hoverImageUrl);
+  }, [hoverImageUrl]);
+
   const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
     if (!imageUrl || trimmedImageCache.has(imageUrl)) return;
     const trimmed = computeTrimmedImageUrl(e.currentTarget, imageUrl);
     if (trimmed !== imageUrl) {
       setDisplaySrc(trimmed);
+    }
+  };
+
+  const handleHoverImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    if (!hoverImageUrl || trimmedImageCache.has(hoverImageUrl)) return;
+    const trimmed = computeTrimmedImageUrl(e.currentTarget, hoverImageUrl);
+    if (trimmed !== hoverImageUrl) {
+      setDisplayHoverSrc(trimmed);
     }
   };
 
@@ -248,32 +271,10 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
     );
   }
 
-  if (displaySrc && displaySrc.trim().length > 0 && !imgFailed) {
-    return (
-      <div
-        className={`relative flex items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] ${className}`}
-      >
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_46%,rgba(148,140,255,0.2)_0%,transparent_54%)]"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[#04040E]/70 to-transparent"
-        />
-        <div className="relative z-10 flex h-full w-full items-center justify-center p-3 sm:p-4">
-          <img
-            src={displaySrc}
-            alt={alt}
-            referrerPolicy="no-referrer"
-            onLoad={handleImageLoad}
-            onError={() => setImgFailed(true)}
-            className="h-full w-full object-contain drop-shadow-[0_16px_26px_rgba(2,2,10,0.65)] transition-transform duration-300 group-hover:scale-[1.04]"
-          />
-        </div>
-      </div>
-    );
-  }
+  const hasPrimaryImage = Boolean(displaySrc && displaySrc.trim().length > 0 && !imgFailed);
+  const hasHoverImage = Boolean(
+    displayHoverSrc && displayHoverSrc.trim().length > 0 && !hoverImgFailed
+  );
 
   return (
     <div
@@ -288,9 +289,40 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
         className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[#04040E]/70 to-transparent"
       />
 
-      <div className="relative z-10 flex h-full w-full items-center justify-center p-3 sm:p-4">
-        <GarmentSilhouette garmentType={garmentType} motifType={motifType} alt={alt} />
+      <div
+        className={`relative z-10 flex h-full w-full items-center justify-center p-3 transition-opacity duration-300 sm:p-4 ${
+          hasHoverImage ? 'group-hover:opacity-0' : ''
+        }`}
+      >
+        {hasPrimaryImage ? (
+          <img
+            src={displaySrc}
+            alt={alt}
+            referrerPolicy="no-referrer"
+            onLoad={handleImageLoad}
+            onError={() => setImgFailed(true)}
+            className="h-full w-full object-contain drop-shadow-[0_16px_26px_rgba(2,2,10,0.65)] transition-transform duration-300 group-hover:scale-[1.04]"
+          />
+        ) : (
+          <GarmentSilhouette garmentType={garmentType} motifType={motifType} alt={alt} />
+        )}
       </div>
+
+      {hasHoverImage && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-3 opacity-0 transition-opacity duration-300 group-hover:opacity-100 sm:p-4"
+        >
+          <img
+            src={displayHoverSrc}
+            alt=""
+            referrerPolicy="no-referrer"
+            onLoad={handleHoverImageLoad}
+            onError={() => setHoverImgFailed(true)}
+            className="h-full w-full object-contain drop-shadow-[0_16px_26px_rgba(2,2,10,0.65)] transition-transform duration-300 group-hover:scale-[1.04]"
+          />
+        </div>
+      )}
     </div>
   );
 };

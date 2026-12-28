@@ -911,13 +911,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const uploaded = await uploadImageDataUrlToServer(
         cutout,
         idToken,
-        `${productDraft.sku || 'prod'}-gal`
+        `${productDraft.sku || 'prod'}-hover`
       );
       setProductDraft((d) => ({
         ...d,
-        galleryUrls: d.galleryUrls.map((u, i) => (i === index ? uploaded.url : u)),
+        galleryUrls: [uploaded.url],
       }));
-      showToast(`Цомгийн ${index + 1}-р зургийн дэвсгэрийг арилгалаа.`);
+      showToast('Hover зургийн дэвсгэрийг арилгалаа.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Дэвсгэр арилгахад алдаа гарлаа.');
     } finally {
@@ -925,32 +925,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleGalleryUpload = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const handleGalleryUpload = async (file: File | undefined) => {
+    if (!file) return;
     setUploadingPhoto(true);
     setErrorMsg(null);
     try {
-      const remainingSlots = Math.max(0, 4 - productDraft.galleryUrls.length);
-      if (remainingSlots === 0) {
-        setErrorMsg('Нэмэлт цомгийн хамгийн ихдээ 4 зураг оруулах боломжтой.');
-        return;
-      }
       const idToken = user ? await user.getIdToken().catch(() => null) : null;
-      const selected = Array.from(files).slice(0, remainingSlots);
-      const uploadedUrls: string[] = [];
-      for (const file of selected) {
-        const res = await uploadProductImageToServer(file, idToken, {
-          maxDim: 1100,
-          maxChars: 120000,
-          prefix: `${productDraft.sku || 'prod'}-gal`,
-        });
-        uploadedUrls.push(res.url);
-      }
+      const res = await uploadProductImageToServer(file, idToken, {
+        maxDim: 1100,
+        maxChars: 120000,
+        prefix: `${productDraft.sku || 'prod'}-hover`,
+      });
       setProductDraft((d) => ({
         ...d,
-        galleryUrls: [...d.galleryUrls, ...uploadedUrls].slice(0, 4),
+        galleryUrls: [res.url],
       }));
-      showToast(`${uploadedUrls.length} нэмэлт зураг цомогт нэмэгдлээ.`);
+      showToast('Hover зураг амжилттай орлоо. Хадгалах товчийг дарж баталгаажуулна уу.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Зураг ачаалахад алдаа гарлаа.');
     } finally {
@@ -3612,27 +3602,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
 
                   {/* Photo Manager Section */}
-                  <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                    <div className={`rounded-xl border p-4 lg:col-span-5 ${t.subCard}`}>
+                  <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                    <div className={`rounded-xl border p-4 ${t.subCard}`}>
                       <p className={`text-xs font-semibold ${t.textPrimary}`}>
                         Үндсэн зураг (Дэлгүүрийн карт)
                       </p>
                       <p className={`mt-0.5 text-[11px] leading-relaxed ${t.textFaint}`}>
                         Арын дэвсгэргүй PNG/WebP зураг оруулбал картын нил ягаан фон хэвээр хадгалагдана.
-                        Цагаан/энгийн фонтой зураг бол «Дэвсгэр арилгах» товчийг дарна уу.
+                        Hover зураг оруулсан бол доорх зураг дээр хулгана аваачиж шалгаж болно.
                       </p>
 
                       <div className="mt-3 flex items-start gap-4">
-                        <div className="flex h-28 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[rgba(132,124,250,0.28)] bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-1.5">
-                          {productDraft.imageUrl ? (
-                            <img
-                              src={productDraft.imageUrl}
-                              alt={productDraft.name || 'Урьдчилан харах'}
-                              referrerPolicy="no-referrer"
-                              className="h-full w-full object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)]"
-                            />
-                          ) : (
-                            <MotifRenderer motifType={productDraft.motifType} className="h-14 w-14" />
+                        <div className="group relative flex h-28 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[rgba(132,124,250,0.28)] bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-1.5">
+                          <div
+                            className={`flex h-full w-full items-center justify-center transition-opacity duration-300 ${
+                              productDraft.galleryUrls[0] ? 'group-hover:opacity-0' : ''
+                            }`}
+                          >
+                            {productDraft.imageUrl ? (
+                              <img
+                                src={productDraft.imageUrl}
+                                alt={productDraft.name || 'Урьдчилан харах'}
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)]"
+                              />
+                            ) : (
+                              <MotifRenderer motifType={productDraft.motifType} className="h-14 w-14" />
+                            )}
+                          </div>
+                          {productDraft.galleryUrls[0] && (
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 flex items-center justify-center p-1.5 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+                            >
+                              <img
+                                src={productDraft.galleryUrls[0]}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)]"
+                              />
+                            </div>
                           )}
                         </div>
 
@@ -3726,128 +3735,125 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </div>
 
-                    <div className={`rounded-xl border p-4 lg:col-span-7 ${t.subCard}`}>
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <p className={`text-xs font-semibold ${t.textPrimary}`}>
-                            Нэмэлт цомгийн зургууд ({productDraft.galleryUrls.length}/4)
-                          </p>
-                          <p className={`mt-0.5 text-[11px] ${t.textFaint}`}>
-                            Барааны дэлгэрэнгүй цонхонд олон өнцгөөс гүйлгэж харагдана.
-                          </p>
-                        </div>
+                    <div className={`rounded-xl border p-4 ${t.subCard}`}>
+                      <p className={`text-xs font-semibold ${t.textPrimary}`}>
+                        Hover зураг (Дээр нь хулгана аваачихад харагдах)
+                      </p>
+                      <p className={`mt-0.5 text-[11px] leading-relaxed ${t.textFaint}`}>
+                        Дэлгүүрийн карт болон админ жагсаалтын зураг дээр хулгана аваачихад энэ зураг солигдож харагдана.
+                      </p>
 
-                        <label
-                          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                            productDraft.galleryUrls.length >= 4 ? 'opacity-40 pointer-events-none' : ''
-                          } ${t.btnSecondary}`}
-                        >
-                          <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Цомогт нэмэх</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            multiple
-                            disabled={uploadingPhoto || productDraft.galleryUrls.length >= 4}
-                            onChange={(e) => {
-                              void handleGalleryUpload(e.target.files);
-                              e.currentTarget.value = '';
-                            }}
-                            className="sr-only"
-                          />
-                        </label>
-                      </div>
-
-                      <div className="mt-3 flex gap-2">
-                        <input
-                          type="url"
-                          value={galleryUrlInput}
-                          onChange={(e) => setGalleryUrlInput(e.target.value)}
-                          placeholder="Нэмэлт зургийн URL хаяг нэмэх..."
-                          className={`w-full rounded-lg border px-2.5 py-1.5 text-xs ${t.input}`}
-                        />
-                        <button
-                          type="button"
-                          disabled={productDraft.galleryUrls.length >= 4}
-                          onClick={() => {
-                            if (!galleryUrlInput.trim()) return;
-                            setProductDraft((d) => ({
-                              ...d,
-                              galleryUrls: [...d.galleryUrls, galleryUrlInput.trim()].slice(0, 4),
-                            }));
-                            setGalleryUrlInput('');
-                          }}
-                          className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer ${t.btnSecondary}`}
-                        >
-                          Нэмэх
-                        </button>
-                      </div>
-
-                      {productDraft.galleryUrls.length > 0 ? (
-                        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                          {productDraft.galleryUrls.map((url, idx) => (
-                            <div
-                              key={`${url.slice(0, 24)}-${idx}`}
-                              className={`overflow-hidden rounded-lg border ${t.panel}`}
-                            >
-                              <div className="flex h-20 w-full items-center justify-center bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-1">
-                                <img
-                                  src={url}
-                                  alt={`Цомгийн зураг ${idx + 1}`}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-contain"
-                                />
-                              </div>
-                              <div className={`flex items-center justify-between gap-1 px-2 py-1 text-[11px] ${t.borderSoft} border-t`}>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setPrevPrimaryImageUrl(null);
-                                    setProductDraft((d) => {
-                                      const nextGallery = [...d.galleryUrls];
-                                      const picked = nextGallery.splice(idx, 1)[0];
-                                      if (d.imageUrl) nextGallery.push(d.imageUrl);
-                                      return {
-                                        ...d,
-                                        imageUrl: picked,
-                                        galleryUrls: nextGallery.slice(0, 4),
-                                      };
-                                    });
-                                  }}
-                                  className={`${t.accentText} hover:underline cursor-pointer`}
-                                >
-                                  Үндсэн
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={uploadingPhoto}
-                                  onClick={() => void handleRemoveGalleryBg(idx)}
-                                  title="Энгийн дэвсгэрийг арилгах"
-                                  className={`${t.textMuted} hover:underline disabled:opacity-40 cursor-pointer`}
-                                >
-                                  Дэвсгэр
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setProductDraft((d) => ({
-                                      ...d,
-                                      galleryUrls: d.galleryUrls.filter((_, i) => i !== idx),
-                                    }))
-                                  }
-                                  className="text-rose-400 hover:underline cursor-pointer"
-                                >
-                                  Хасах
-                                </button>
-                              </div>
+                      <div className="mt-3 flex items-start gap-4">
+                        <div className="flex h-28 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[rgba(132,124,250,0.28)] bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-1.5">
+                          {productDraft.galleryUrls[0] ? (
+                            <img
+                              src={productDraft.galleryUrls[0]}
+                              alt="Hover зураг"
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)]"
+                            />
+                          ) : (
+                            <div className="flex flex-col items-center gap-1 text-center text-[#9B9BC2]">
+                              <ImagePlus className="h-5 w-5 opacity-70" aria-hidden="true" />
+                              <span className="text-[10px]">Hover</span>
                             </div>
-                          ))}
+                          )}
                         </div>
-                      ) : (
-                        <p className={`mt-3 text-xs ${t.textFaint}`}>
-                          Одоогоор цомгийн нэмэлт зураг оруулаагүй байна.
-                        </p>
-                      )}
+
+                        <div className="flex-1 space-y-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                            >
+                              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{uploadingPhoto ? 'Ачаалж байна...' : 'Зураг сонгох'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                disabled={uploadingPhoto}
+                                onChange={(e) => {
+                                  void handleGalleryUpload(e.target.files?.[0]);
+                                  e.currentTarget.value = '';
+                                }}
+                                className="sr-only"
+                              />
+                            </label>
+
+                            {productDraft.galleryUrls[0] && (
+                              <button
+                                type="button"
+                                disabled={uploadingPhoto}
+                                onClick={() => void handleRemoveGalleryBg(0)}
+                                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium disabled:opacity-50 cursor-pointer ${t.btnSecondary}`}
+                              >
+                                <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Дэвсгэр арилгах</span>
+                              </button>
+                            )}
+
+                            {productDraft.galleryUrls[0] && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPrevPrimaryImageUrl(null);
+                                  setProductDraft((d) => {
+                                    const hoverUrl = d.galleryUrls[0];
+                                    if (!hoverUrl) return d;
+                                    return {
+                                      ...d,
+                                      imageUrl: hoverUrl,
+                                      galleryUrls: d.imageUrl ? [d.imageUrl] : [],
+                                    };
+                                  });
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                              >
+                                <span>Үндсэн болгох</span>
+                              </button>
+                            )}
+
+                            {productDraft.galleryUrls[0] && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setProductDraft((d) => ({
+                                    ...d,
+                                    galleryUrls: [],
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1 text-xs text-rose-400 hover:underline cursor-pointer"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                <span>Хасах</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex gap-1.5">
+                            <input
+                              type="url"
+                              value={galleryUrlInput}
+                              onChange={(e) => setGalleryUrlInput(e.target.value)}
+                              placeholder="https://... эсвэл hover зургийн холбоос"
+                              className={`w-full rounded-lg border px-2.5 py-1.5 text-xs ${t.input}`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!galleryUrlInput.trim()) return;
+                                setProductDraft((d) => ({
+                                  ...d,
+                                  galleryUrls: [galleryUrlInput.trim()],
+                                }));
+                                setGalleryUrlInput('');
+                              }}
+                              className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                            >
+                              Тавих
+                            </button>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   </div>
 
@@ -4615,16 +4621,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           className={`flex flex-col gap-3 rounded-lg border p-3.5 lg:flex-row lg:items-center lg:justify-between ${t.subCard}`}
                         >
                           <div className="flex items-center gap-3 min-w-[220px]">
-                            <div className="flex h-11 w-9 shrink-0 items-center justify-center overflow-hidden rounded border border-[rgba(132,124,250,0.24)] bg-[#060616] p-0.5">
-                              {product.imageUrl ? (
-                                <img
-                                  src={product.imageUrl}
-                                  alt={product.name}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-contain"
-                                />
-                              ) : (
-                                <MotifRenderer motifType={product.motifType} className="h-6 w-6" />
+                            <div className="group relative flex h-11 w-9 shrink-0 items-center justify-center overflow-hidden rounded border border-[rgba(132,124,250,0.24)] bg-[#060616] p-0.5">
+                              <div
+                                className={`flex h-full w-full items-center justify-center transition-opacity duration-300 ${
+                                  product.galleryUrls?.[0] ? 'group-hover:opacity-0' : ''
+                                }`}
+                              >
+                                {product.imageUrl ? (
+                                  <img
+                                    src={product.imageUrl}
+                                    alt={product.name}
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-contain"
+                                  />
+                                ) : (
+                                  <MotifRenderer motifType={product.motifType} className="h-6 w-6" />
+                                )}
+                              </div>
+                              {product.galleryUrls?.[0] && (
+                                <div
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute inset-0 flex items-center justify-center p-0.5 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+                                >
+                                  <img
+                                    src={product.galleryUrls[0]}
+                                    alt=""
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-contain"
+                                  />
+                                </div>
                               )}
                             </div>
                             <div className="min-w-0">
@@ -4784,16 +4809,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </div>
                           </td>
                           <td className="px-4 py-3">
-                            <div className="flex h-12 w-10 items-center justify-center overflow-hidden rounded-md border border-[rgba(132,124,250,0.24)] bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-0.5">
-                              {product.imageUrl ? (
-                                <img
-                                  src={product.imageUrl}
-                                  alt={product.name}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-contain"
-                                />
-                              ) : (
-                                <MotifRenderer motifType={product.motifType} className="h-7 w-7" />
+                            <div className="group relative flex h-12 w-10 items-center justify-center overflow-hidden rounded-md border border-[rgba(132,124,250,0.24)] bg-[radial-gradient(circle_at_50%_46%,#322E6B_0%,#19173A_42%,#09091A_72%,#04040E_100%)] p-0.5">
+                              <div
+                                className={`flex h-full w-full items-center justify-center transition-opacity duration-300 ${
+                                  product.galleryUrls?.[0] ? 'group-hover:opacity-0' : ''
+                                }`}
+                              >
+                                {product.imageUrl ? (
+                                  <img
+                                    src={product.imageUrl}
+                                    alt={product.name}
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-contain"
+                                  />
+                                ) : (
+                                  <MotifRenderer motifType={product.motifType} className="h-7 w-7" />
+                                )}
+                              </div>
+                              {product.galleryUrls?.[0] && (
+                                <div
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute inset-0 flex items-center justify-center p-0.5 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+                                >
+                                  <img
+                                    src={product.galleryUrls[0]}
+                                    alt=""
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-contain"
+                                  />
+                                </div>
                               )}
                             </div>
                           </td>
