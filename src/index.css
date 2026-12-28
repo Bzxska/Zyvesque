@@ -87,6 +87,43 @@
   -webkit-backdrop-filter: blur(12px);
 }
 
+.admin-glass-panel {
+  background: linear-gradient(
+    180deg,
+    rgba(12, 11, 36, 0.58) 0%,
+    rgba(6, 6, 20, 0.68) 100%
+  );
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.admin-glass {
+  background: linear-gradient(
+    155deg,
+    rgba(18, 16, 48, 0.56) 0%,
+    rgba(8, 8, 26, 0.64) 100%
+  );
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 32px rgba(2, 2, 12, 0.36);
+}
+
+.admin-glass-sub {
+  background: rgba(14, 13, 38, 0.48);
+  backdrop-filter: blur(12px) saturate(125%);
+  -webkit-backdrop-filter: blur(12px) saturate(125%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.admin-glass-input {
+  background: rgba(6, 6, 20, 0.56);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
 .reticle-frame {
   position: relative;
 }

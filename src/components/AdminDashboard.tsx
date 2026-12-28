@@ -23,7 +23,6 @@ import {
   Lock,
   LogOut,
   Minus,
-  Moon,
   Move,
   Package,
   Percent,
@@ -33,7 +32,6 @@ import {
   Search,
   ShieldCheck,
   Star,
-  Sun,
   Tag,
   Trash2,
   TrendingDown,
@@ -48,15 +46,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  DEFAULT_STORE_CATEGORIES,
-  DEFAULT_STORE_SIZE_CHARTS,
-} from '../data/seedCatalog';
-import {
   CONTENT_FIELDS,
   CONTENT_GROUPS,
   type ContentGroup,
 } from '../data/siteContentLabels';
-import { BOOTSTRAPPED_ADMIN_EMAILS } from '../firebase';
+import { isVerifiedAuthUser } from '../services/firestoreService';
 import type {
   AdminUserRecord,
   GarmentType,
@@ -77,6 +71,7 @@ import { compressImageToDataUrl, removeBackgroundFromImage } from '../utils/imag
 import {
   type DateRangePreset,
   type DeletedTextSnapshot,
+  type StoreBackupSnapshot,
   buildDefaultCustomSizeChartForProduct,
   computeCustomerOrderHistory,
   computeDropCountdown,
@@ -113,6 +108,7 @@ import {
   syncSizeStockDraft,
 } from '../utils/storeLogic';
 import { MotifRenderer, ZyvesqueNavbarLogo } from './ChromeMotifs';
+import { SpaceBackdrop } from './SpaceBackdrop';
 
 type AdminTab = 'overview' | 'profit' | 'transfers' | 'inventory' | 'content' | 'bank' | 'access';
 
@@ -120,15 +116,19 @@ interface AdminDashboardProps {
   user: User | null;
   isAdmin: boolean;
   authReady: boolean;
+  adminChecking?: boolean;
   authError?: string | null;
   adminOrders: Order[];
   products: Product[];
   storeConfig: StoreConfig;
+  storeConfigExistsInDb?: boolean | null;
+  previousProjectBackup?: StoreBackupSnapshot | null;
   adminUsers: AdminUserRecord[];
   promoUsage?: Record<string, number>;
   productCosts?: ProductCostMap;
   onSignInGoogle: () => Promise<User | null>;
   onSignOut: () => Promise<void>;
+  onSwitchAccount?: () => Promise<void>;
   onBackToStore: () => void;
   onEnterVisualEditor?: () => void;
   onUpdateOrderStatus: (
@@ -140,7 +140,11 @@ interface AdminDashboardProps {
   onUpsertProduct: (product: Product, isNew: boolean) => Promise<void>;
   onSaveProductCost?: (productId: string, costPrice: number | null) => Promise<void>;
   onDeleteProduct: (productId: string) => Promise<void>;
-  onSeedCatalog: () => Promise<void>;
+  onImportStoreBackup: (backup: {
+    storeConfig?: StoreConfig;
+    products?: Product[];
+    productCosts?: Record<string, number>;
+  }) => Promise<{ productsImported: number; configImported: boolean }>;
   onUpdateStoreConfig: (config: StoreConfig) => Promise<void>;
   onResetPromoUsage?: (code: string) => Promise<void>;
   onAddAdminUser: (uid: string, email: string, role: 'admin' | 'owner') => Promise<void>;
@@ -279,15 +283,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   user,
   isAdmin,
   authReady,
+  adminChecking = false,
   authError,
   adminOrders,
   products,
   storeConfig,
+  storeConfigExistsInDb = null,
+  previousProjectBackup = null,
   adminUsers,
   promoUsage = {},
   productCosts = {},
   onSignInGoogle,
   onSignOut,
+  onSwitchAccount,
   onBackToStore,
   onEnterVisualEditor,
   onUpdateOrderStatus,
@@ -295,19 +303,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onUpsertProduct,
   onSaveProductCost,
   onDeleteProduct,
-  onSeedCatalog,
+  onImportStoreBackup,
   onUpdateStoreConfig,
   onResetPromoUsage,
   onAddAdminUser,
   onRemoveAdminUser,
 }) => {
-  const [calmLight, setCalmLight] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('zyv-admin-theme') === 'light';
-    } catch {
-      return false;
-    }
-  });
+  const [signingIn, setSigningIn] = useState(false);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
@@ -396,80 +399,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<'admin' | 'owner'>('admin');
 
-  const toggleAdminTheme = () => {
-    setCalmLight((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem('zyv-admin-theme', next ? 'light' : 'dark');
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
+  // Cosmic frosted glass palette tokens matching the storefront SpaceBackdrop
+  const t = {
+    canvas: 'bg-transparent text-[#F2F0FA]',
+    panel: 'admin-glass-panel border-[rgba(154,146,255,0.2)]',
+    card: 'admin-glass border-[rgba(154,146,255,0.22)]',
+    subCard: 'admin-glass-sub border-[rgba(154,146,255,0.18)]',
+    tableHead: 'bg-[rgba(12,11,34,0.52)] text-[#A4A4C8]',
+    rowHover: 'hover:bg-[rgba(142,130,250,0.09)]',
+    rowActive: 'bg-[rgba(142,130,250,0.18)]',
+    borderSoft: 'border-[rgba(154,146,255,0.16)]',
+    divide: 'divide-[rgba(154,146,255,0.14)]',
+    textPrimary: 'text-[#F2F0FA]',
+    textMuted: 'text-[#A8A8CC]',
+    textFaint: 'text-[#7F80A8]',
+    accentText: 'text-[#B6AEFF]',
+    btnPrimary:
+      'bg-gradient-to-r from-[#7B6EF6] via-[#8E82FA] to-[#B0A7FF] text-[#050412] font-semibold shadow-[0_6px_20px_rgba(111,104,216,0.35)] hover:from-[#9589FF] hover:to-[#D0CAFF]',
+    btnSecondary:
+      'border border-[rgba(154,146,255,0.26)] bg-[rgba(18,16,48,0.48)] backdrop-blur-md text-[#EAE8FF] hover:border-[#A9A0FF] hover:bg-[rgba(142,130,250,0.18)]',
+    input:
+      'admin-glass-input border-[rgba(154,146,255,0.26)] text-[#F2F0FA] placeholder-[#7B7CA6] focus:border-[#A9A0FF] focus:outline-none',
+    navIdle: 'text-[#A8A8CC] hover:bg-[rgba(142,130,250,0.12)] hover:text-[#F2F0FA]',
+    navActive:
+      'border border-[rgba(169,160,255,0.3)] bg-[rgba(142,130,250,0.2)] text-[#FFFFFF] font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]',
+    toastOk: 'border-emerald-400/35 bg-emerald-950/55 backdrop-blur-md text-emerald-200',
+    toastErr: 'border-rose-400/35 bg-rose-950/55 backdrop-blur-md text-rose-200',
+    status: {
+      pending_verification: 'text-amber-300',
+      verified: 'text-emerald-300',
+      shipped: 'text-[#B6AEFF]',
+      cancelled: 'text-rose-300',
+    } as Record<OrderStatus, string>,
   };
-
-  // Low eye-strain palette tokens (matte slate dark OR soft warm-cool paper light)
-  const t = calmLight
-    ? {
-        canvas: 'bg-[#F4F5F8] text-[#1D2230]',
-        panel: 'bg-[#FFFFFF] border-[#E1E5EF]',
-        card: 'bg-[#FFFFFF] border-[#E1E5EF]',
-        subCard: 'bg-[#F8F9FC] border-[#E4E7F0]',
-        tableHead: 'bg-[#F6F7FB] text-[#5B6278]',
-        rowHover: 'hover:bg-[#F5F6FA]',
-        rowActive: 'bg-[#ECEBFA]',
-        borderSoft: 'border-[#E7EAF3]',
-        divide: 'divide-[#EAEDF5]',
-        textPrimary: 'text-[#1D2230]',
-        textMuted: 'text-[#5E657B]',
-        textFaint: 'text-[#7B8298]',
-        accentText: 'text-[#554DC2]',
-        btnPrimary: 'bg-[#5A52C8] text-white hover:bg-[#4C44B8]',
-        btnSecondary:
-          'border border-[#D5DAE8] bg-[#FFFFFF] text-[#2A3042] hover:bg-[#F1F3F9]',
-        input:
-          'border-[#D4D9E6] bg-[#FFFFFF] text-[#1D2230] placeholder-[#8A91A8] focus:border-[#5A52C8] focus:outline-none',
-        navIdle: 'text-[#565D75] hover:bg-[#F0F2F8] hover:text-[#1D2230]',
-        navActive: 'bg-[#ECEBFA] text-[#453DB2] font-semibold',
-        toastOk: 'border-emerald-300 bg-emerald-50 text-emerald-900',
-        toastErr: 'border-rose-300 bg-rose-50 text-rose-900',
-        status: {
-          pending_verification: 'text-amber-700',
-          verified: 'text-emerald-700',
-          shipped: 'text-[#554DC2]',
-          cancelled: 'text-rose-700',
-        } as Record<OrderStatus, string>,
-      }
-    : {
-        canvas: 'bg-[#12141D] text-[#DFE3EE]',
-        panel: 'bg-[#181B26] border-[#292E40]',
-        card: 'bg-[#181B26] border-[#292E40]',
-        subCard: 'bg-[#1D212E] border-[#2D3347]',
-        tableHead: 'bg-[#151822] text-[#959CB3]',
-        rowHover: 'hover:bg-[#1E2230]',
-        rowActive: 'bg-[#252840]',
-        borderSoft: 'border-[#252A3B]',
-        divide: 'divide-[#242838]',
-        textPrimary: 'text-[#E3E7F2]',
-        textMuted: 'text-[#9BA2B8]',
-        textFaint: 'text-[#767D94]',
-        accentText: 'text-[#A29DF0]',
-        btnPrimary: 'bg-[#6F68D8] text-white hover:bg-[#7E77E5]',
-        btnSecondary:
-          'border border-[#31374C] bg-[#1D212E] text-[#DFE3EE] hover:border-[#6F68D8] hover:bg-[#232838]',
-        input:
-          'border-[#31374C] bg-[#131620] text-[#E3E7F2] placeholder-[#6D748C] focus:border-[#7B74E0] focus:outline-none',
-        navIdle: 'text-[#9BA2B8] hover:bg-[#202433] hover:text-[#E3E7F2]',
-        navActive: 'bg-[#282B42] text-[#C5C1FA] font-semibold',
-        toastOk: 'border-emerald-500/30 bg-emerald-950/40 text-emerald-200',
-        toastErr: 'border-rose-500/30 bg-rose-950/40 text-rose-200',
-        status: {
-          pending_verification: 'text-amber-300',
-          verified: 'text-emerald-300',
-          shipped: 'text-[#A8A3F5]',
-          cancelled: 'text-rose-300',
-        } as Record<OrderStatus, string>,
-      };
 
   const activeCategories = useMemo(() => resolveStoreCategories(storeConfig), [storeConfig]);
   const periodComparison = useMemo(
@@ -593,7 +555,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return { totalUnits, totalValue };
   }, [products]);
 
-  const canAccessConsole = Boolean(authReady && user && user.emailVerified && isAdmin);
+  const verifiedUser = isVerifiedAuthUser(user);
+  const canAccessConsole = Boolean(authReady && !adminChecking && user && verifiedUser && isAdmin);
 
   const showToast = (msg: string) => {
     setFeedbackMsg(msg);
@@ -625,40 +588,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     showToast(`${ordersToExport.length} захиалгын мэдээллийг CSV файлаар татлаа.`);
   };
 
-  // Calm Private Owner Sign-In Gate (no starfield animation or stark neon glare)
+  const handleGateSignIn = async () => {
+    if (signingIn) return;
+    setSigningIn(true);
+    try {
+      await onSignInGoogle();
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleGateSwitchAccount = async () => {
+    if (signingIn) return;
+    setSigningIn(true);
+    try {
+      if (onSwitchAccount) {
+        await onSwitchAccount();
+      } else {
+        await onSignOut();
+        await onSignInGoogle();
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  // Private Owner Sign-In Gate (cosmic glass theme matching storefront, never reveals allowed admin emails)
   if (!canAccessConsole) {
     return (
-      <div className={`min-h-screen ${t.canvas}`}>
-        <header className={`border-b px-6 py-4 ${t.panel}`}>
-          <div className="mx-auto flex max-w-[1100px] items-center justify-between">
-            <button
-              type="button"
-              onClick={onBackToStore}
-              className={`inline-flex items-center gap-2 text-xs font-medium cursor-pointer ${t.textMuted} hover:underline`}
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              <span>Дэлгүүр рүү буцах</span>
-            </button>
-
-            <div className="flex items-center gap-3">
+      <div className={`relative min-h-screen overflow-x-hidden ${t.canvas}`}>
+        <SpaceBackdrop />
+        <div className="relative z-10 min-h-screen">
+          <header className={`border-b px-6 py-4 ${t.panel}`}>
+            <div className="mx-auto flex max-w-[1100px] items-center justify-between">
               <button
                 type="button"
-                onClick={toggleAdminTheme}
-                aria-label={calmLight ? 'Зөөлөн харанхуй горим' : 'Гэрэлтэй горим'}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                onClick={onBackToStore}
+                className={`inline-flex items-center gap-2 text-xs font-medium cursor-pointer ${t.textMuted} hover:text-white transition-colors`}
               >
-                {calmLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-                <span>{calmLight ? 'Зөөлөн бараан' : 'Гэгээлэг горим'}</span>
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                <span>Дэлгүүр рүү буцах</span>
               </button>
             </div>
-          </div>
-        </header>
+          </header>
 
-        <main className="mx-auto flex max-w-md flex-col items-center px-6 py-20 text-center">
-          <div className={`w-full rounded-xl border p-8 ${t.card}`}>
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-[#6F68D8]/30 bg-[#6F68D8]/10">
-              <Lock className={`h-5 w-5 ${t.accentText}`} aria-hidden="true" />
-            </div>
+          <main className="mx-auto flex max-w-md flex-col items-center px-6 py-20 text-center">
+            <div className={`w-full rounded-xl border p-8 ${t.card}`}>
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-[#A9A0FF]/35 bg-[#8E82FA]/15">
+                <Lock className={`h-5 w-5 ${t.accentText}`} aria-hidden="true" />
+              </div>
             <div className="mt-4 flex justify-center">
               <ZyvesqueNavbarLogo className="h-9 w-auto" />
             </div>
@@ -666,14 +644,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               Zyvesque Админ Самбар
             </h1>
             <p className={`mt-2 text-sm leading-relaxed ${t.textMuted}`}>
-              Зөвхөн эзэмшигчийн{' '}
-              <span className={`font-mono-data ${t.accentText}`}>
-                {BOOTSTRAPPED_ADMIN_EMAILS.join(', ')}
-              </span>{' '}
-              бүртгэл болон зөвшөөрөгдсөн админууд нэвтэрнэ.
+              Зөвхөн зөвшөөрөгдсөн эзэмшигч болон админ эрхтэй бүртгэлээр нэвтэрнэ.
             </p>
 
-            {!authReady ? (
+            {!authReady || adminChecking ? (
               <p className={`mt-6 text-xs ${t.textMuted}`}>Эрх шалгаж байна...</p>
             ) : (
               <>
@@ -690,7 +664,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 )}
 
-                {user && !user.emailVerified && (
+                {user && !verifiedUser && (
                   <div
                     role="alert"
                     className="mt-5 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-300"
@@ -699,29 +673,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 )}
 
-                <div className="mt-6 space-y-3">
+                <div className="mt-6 space-y-2.5">
                   {!user ? (
                     <button
                       type="button"
-                      onClick={() => void onSignInGoogle()}
-                      className={`w-full rounded-lg px-5 py-3 text-xs font-semibold transition-colors cursor-pointer ${t.btnPrimary}`}
+                      disabled={signingIn}
+                      onClick={() => void handleGateSignIn()}
+                      className={`w-full rounded-lg px-5 py-3 text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer ${t.btnPrimary}`}
                     >
-                      Google эрхээр нэвтрэх
+                      {signingIn ? 'Нэвтэрч байна...' : 'Google эрхээр нэвтрэх'}
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => void onSignOut()}
-                      className={`w-full rounded-lg px-5 py-2.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
-                    >
-                      Гарах ба өөр бүртгэл сонгох
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={signingIn}
+                        onClick={() => void handleGateSwitchAccount()}
+                        className={`w-full rounded-lg px-5 py-3 text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer ${t.btnPrimary}`}
+                      >
+                        {signingIn ? 'Нэвтэрч байна...' : 'Өөр Google бүртгэлээр нэвтрэх'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={signingIn}
+                        onClick={() => void onSignOut()}
+                        className={`w-full rounded-lg px-5 py-2.5 text-xs font-medium disabled:opacity-60 cursor-pointer ${t.btnSecondary}`}
+                      >
+                        Гарах
+                      </button>
+                    </>
                   )}
                 </div>
               </>
             )}
-          </div>
-        </main>
+            </div>
+          </main>
+        </div>
       </div>
     );
   }
@@ -1344,7 +1331,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         categories: storeConfig.categories,
         promoCodes: storeConfig.promoCodes,
         sizeCharts: storeConfig.sizeCharts,
-        siteContent: storeConfig.siteContent,
+        siteContent: mergeSiteContent(storeConfig.siteContent),
         textOffsets: storeConfig.textOffsets,
         textStyles: storeConfig.textStyles,
         customTexts: storeConfig.customTexts,
@@ -1363,6 +1350,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       await onUpdateStoreConfig({
         ...storeConfig,
+        siteContent: mergeSiteContent(storeConfig.siteContent),
         promoCodes: nextPromos.slice(0, 20),
       });
       showToast(toastMsg);
@@ -1370,6 +1358,71 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'Промо код хадгалахад алдаа гарлаа.');
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  const handleExportStoreBackup = () => {
+    const payload: StoreBackupSnapshot = {
+      version: 1,
+      savedAt: new Date().toISOString(),
+      storeConfig: {
+        ...storeConfig,
+        siteContent: mergeSiteContent(storeConfig.siteContent),
+      },
+      products,
+      ...(Object.keys(productCosts).length > 0 ? { productCosts } : {}),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `zyvesque-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Дэлгүүрийн бүх текст, тохиргоо ба барааны нөөц файл татагдлаа.');
+  };
+
+  const handleRestoreBackupData = async (backup: {
+    storeConfig?: StoreConfig;
+    products?: Product[];
+    productCosts?: Record<string, number>;
+  }) => {
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      const result = await onImportStoreBackup(backup);
+      showToast(
+        `Мэдээллийн санд амжилттай сэргээгдлээ (${result.configImported ? 'текст ба тохиргоо' : ''}${
+          result.configImported && result.productsImported > 0 ? ', ' : ''
+        }${result.productsImported > 0 ? `${result.productsImported} бараа` : ''}).`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Нөөц сэргээхэд алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleImportStoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Partial<StoreBackupSnapshot>;
+      if (!parsed || typeof parsed !== 'object' || (!parsed.storeConfig && !Array.isArray(parsed.products))) {
+        setErrorMsg('Буруу нөөц файл байна. Zyvesque JSON нөөц файл сонгоно уу.');
+        return;
+      }
+      await handleRestoreBackupData({
+        storeConfig: parsed.storeConfig,
+        products: Array.isArray(parsed.products) ? parsed.products : undefined,
+        productCosts: parsed.productCosts,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'JSON файл уншихад алдаа гарлаа.');
     }
   };
 
@@ -1506,146 +1559,152 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   return (
     <>
-    <div
-      className={`flex min-h-screen flex-col lg:flex-row ${t.canvas} ${
-        printableOrders.length > 0 ? 'print:hidden' : ''
-      }`}
-    >
-      {/* Calm Sidebar Navigation */}
-      <aside className={`w-full shrink-0 border-b lg:w-64 lg:border-b-0 lg:border-r ${t.panel}`}>
-        <div className={`flex h-16 items-center justify-between border-b px-5 ${t.borderSoft}`}>
-          <ZyvesqueNavbarLogo className="h-9 w-auto shrink-0" />
-          <button
-            type="button"
-            onClick={onBackToStore}
-            className={`text-xs font-medium lg:hidden cursor-pointer ${t.textMuted}`}
-          >
-            Дэлгүүр
-          </button>
-        </div>
-
-        <nav aria-label="Админ хэсгүүд" className="flex gap-1.5 overflow-x-auto p-3 lg:flex-col">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelectTab(item.id)}
-                className={`flex items-center justify-between gap-2.5 rounded-lg px-3.5 py-2.5 text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active ? t.navActive : t.navIdle
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{item.label}</span>
-                </span>
-                {item.badge !== undefined && (
-                  <span
-                    className={`font-mono-data rounded-md px-1.5 py-0.5 text-[11px] ${
-                      calmLight
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-amber-400/15 text-amber-300'
-                    }`}
-                  >
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className={`hidden border-t p-4 lg:mt-auto lg:block ${t.borderSoft}`}>
-          <p className={`text-[11px] font-medium ${t.accentText}`}>Баталгаажсан эзэмшигч</p>
-          <p className={`mt-0.5 truncate font-mono-data text-xs ${t.textMuted}`}>
-            {user?.email}
-          </p>
-          <button
-            type="button"
-            onClick={() => void onSignOut()}
-            className={`mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
-          >
-            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Гарах</span>
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex flex-1 flex-col">
-        {/* Top Bar */}
-        <header className={`flex h-16 items-center justify-between gap-4 border-b px-6 ${t.panel}`}>
-          <div className="flex items-center gap-2 text-sm">
-            <span className={t.textMuted}>Zyvesque Админ</span>
-            <span className={t.textFaint} aria-hidden="true">
-              /
-            </span>
-            <h1 className={`font-semibold ${t.textPrimary}`}>{tabTitles[activeTab]}</h1>
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={toggleAdminTheme}
-              title={calmLight ? 'Зөөлөн харанхуй горим' : 'Нүдэнд зөөлөн гэгээлэг горим'}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${t.btnSecondary}`}
-            >
-              {calmLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-              <span className="hidden md:inline">
-                {calmLight ? 'Бараан горим' : 'Гэгээлэг горим'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDownloadCsv(adminOrders)}
-              className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${t.btnSecondary}`}
-            >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                setBusyAction(true);
-                try {
-                  await onSeedCatalog();
-                  showToast('Zyvesque үндсэн каталог болон текст тохиргоог синк хийлээ.');
-                } catch (err) {
-                  setErrorMsg(err instanceof Error ? err.message : 'Синк хийхэд алдаа гарлаа.');
-                } finally {
-                  setBusyAction(false);
-                }
-              }}
-              disabled={busyAction}
-              className={`hidden md:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${t.btnSecondary}`}
-            >
-              <Database className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Анхны өгөгдөл</span>
-            </button>
+    <div className={`relative min-h-screen overflow-x-hidden ${printableOrders.length > 0 ? 'print:hidden' : ''}`}>
+      <div className="print:hidden">
+        <SpaceBackdrop />
+      </div>
+      <div className={`relative z-10 flex min-h-screen flex-col lg:flex-row ${t.canvas}`}>
+        {/* Frosted Glass Sidebar Navigation */}
+        <aside className={`w-full shrink-0 border-b lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:flex-col lg:border-b-0 lg:border-r ${t.panel}`}>
+          <div className={`flex h-16 items-center justify-between border-b px-5 ${t.borderSoft}`}>
+            <ZyvesqueNavbarLogo className="h-9 w-auto shrink-0" />
             <button
               type="button"
               onClick={onBackToStore}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${t.btnPrimary}`}
+              className={`text-xs font-medium lg:hidden cursor-pointer ${t.textMuted}`}
             >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Дэлгүүр үзэх</span>
+              Дэлгүүр
             </button>
           </div>
-        </header>
 
-        <main className="mx-auto w-full max-w-[1280px] flex-1 p-6 lg:p-8">
-          {feedbackMsg && (
-            <div role="status" className={`mb-6 rounded-lg border px-4 py-3 text-xs ${t.toastOk}`}>
-              {feedbackMsg}
+          <nav aria-label="Админ хэсгүүд" className="flex gap-1.5 overflow-x-auto p-3 lg:flex-col">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectTab(item.id)}
+                  className={`flex items-center justify-between gap-2.5 rounded-lg px-3.5 py-2.5 text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active ? t.navActive : t.navIdle
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </span>
+                  {item.badge !== undefined && (
+                    <span className="font-mono-data rounded-md bg-amber-400/15 px-1.5 py-0.5 text-[11px] text-amber-300">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className={`hidden border-t p-4 lg:mt-auto lg:block ${t.borderSoft}`}>
+            <p className={`text-[11px] font-medium ${t.accentText}`}>Баталгаажсан эзэмшигч</p>
+            <p className={`mt-0.5 truncate font-mono-data text-xs ${t.textMuted}`}>
+              {user?.email}
+            </p>
+            <button
+              type="button"
+              onClick={() => void onSignOut()}
+              className={`mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Гарах</span>
+            </button>
+          </div>
+        </aside>
+
+        {/* Main Content Area */}
+        <div className="flex flex-1 flex-col">
+          {/* Frosted Glass Top Bar */}
+          <header className={`sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b px-6 ${t.panel}`}>
+            <div className="flex items-center gap-2 text-sm">
+              <span className={t.textMuted}>Zyvesque Админ</span>
+              <span className={t.textFaint} aria-hidden="true">
+                /
+              </span>
+              <h1 className={`font-semibold ${t.textPrimary}`}>{tabTitles[activeTab]}</h1>
             </div>
-          )}
-          {errorMsg && (
-            <div role="alert" className={`mb-6 rounded-lg border px-4 py-3 text-xs ${t.toastErr}`}>
-              {errorMsg}
+
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleDownloadCsv(adminOrders)}
+                className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${t.btnSecondary}`}
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportStoreBackup}
+                disabled={busyAction}
+                title="Бүх текст, тохиргоо ба барааг JSON нөөц файл болгон татах"
+                className={`hidden md:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${t.btnSecondary}`}
+              >
+                <Database className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Нөөц татах</span>
+              </button>
+              <button
+                type="button"
+                onClick={onBackToStore}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs whitespace-nowrap shrink-0 cursor-pointer ${t.btnPrimary}`}
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Дэлгүүр үзэх</span>
+              </button>
             </div>
-          )}
+          </header>
+
+          <main className="mx-auto w-full max-w-[1280px] flex-1 p-6 lg:p-8">
+            <input
+              ref={backupFileInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={(e) => void handleImportStoreBackupFile(e)}
+              className="hidden"
+            />
+            {storeConfigExistsInDb === false && previousProjectBackup && (
+              <div
+                className={`mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${t.card}`}
+              >
+                <div className="min-w-0">
+                  <p className={`text-xs font-semibold ${t.textPrimary}`}>
+                    Өмнөх Firebase өгөгдлийн сангийн нөөц олдлоо
+                  </p>
+                  <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                    Энэ шинэ мэдээллийн сан хоосон байна. Өмнөх текст, тохиргоо болон{' '}
+                    {previousProjectBackup.products.length} барааг шууд энэ мэдээллийн сан руу
+                    хуулж сэргээж болно.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => void handleRestoreBackupData(previousProjectBackup)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer ${t.btnPrimary}`}
+                >
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Өмнөх өгөгдлөө сэргээх</span>
+                </button>
+              </div>
+            )}
+            {feedbackMsg && (
+              <div role="status" className={`mb-6 rounded-lg border px-4 py-3 text-xs ${t.toastOk}`}>
+                {feedbackMsg}
+              </div>
+            )}
+            {errorMsg && (
+              <div role="alert" className={`mb-6 rounded-lg border px-4 py-3 text-xs ${t.toastErr}`}>
+                {errorMsg}
+              </div>
+            )}
 
           {/* OVERVIEW TAB */}
           {activeTab === 'overview' && (
@@ -1682,11 +1741,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       setInventoryStockFilter('low');
                       handleSelectTab('inventory');
                     }}
-                    className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                      calmLight
-                        ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                        : 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
-                    }`}
+                    className="inline-flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 cursor-pointer"
                   >
                     <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>
@@ -1742,11 +1797,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </span>
                     )}
                   </div>
-                  <p
-                    className={`font-mono-data mt-2 text-2xl font-semibold ${
-                      calmLight ? 'text-emerald-700' : 'text-emerald-300'
-                    }`}
-                  >
+                  <p className="font-mono-data mt-2 text-2xl font-semibold text-emerald-300">
                     {formatCurrency(metrics.verifiedRevenue)}
                   </p>
                   <p className={`mt-1 text-xs ${t.textFaint}`}>
@@ -1770,11 +1821,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </span>
                     )}
                   </div>
-                  <p
-                    className={`font-mono-data mt-2 text-2xl font-semibold ${
-                      calmLight ? 'text-amber-700' : 'text-amber-300'
-                    }`}
-                  >
+                  <p className="font-mono-data mt-2 text-2xl font-semibold text-amber-300">
                     {formatCurrency(metrics.pendingRevenue)}
                   </p>
                   <p className={`mt-1 text-xs ${t.textFaint}`}>
@@ -1880,13 +1927,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         Шилжүүлэг баталгаажилт болон хүргэлтийн хувь
                       </p>
                     </div>
-                    <span
-                      className={`font-mono-data rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                        calmLight
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-emerald-500/15 text-emerald-300'
-                      }`}
-                    >
+                    <span className="font-mono-data rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                       {statusFunnel.conversionRatePct}% батлагдсан
                     </span>
                   </div>
@@ -1936,7 +1977,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               cy="66"
                               r={r}
                               fill="none"
-                              stroke={calmLight ? '#E5E7EB' : '#252A3B'}
+                              stroke="#252A3B"
                               strokeWidth="14"
                             />
                             {statusFunnel.totalOrders > 0 &&
@@ -2045,13 +2086,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <div key={stat.size} className="space-y-1">
                                 <div className="flex items-center justify-between text-xs">
                                   <div className="flex items-center gap-2">
-                                    <span
-                                      className={`font-mono-data inline-block min-w-[34px] rounded px-1.5 py-0.5 text-center text-[11px] font-semibold ${
-                                        calmLight
-                                          ? 'bg-[#EEF0F6] text-[#1D2230]'
-                                          : 'bg-white/5 text-[#E3E7F2]'
-                                      }`}
-                                    >
+                                    <span className="font-mono-data inline-block min-w-[34px] rounded bg-white/5 px-1.5 py-0.5 text-center text-[11px] font-semibold text-[#E3E7F2]">
                                       {stat.size}
                                     </span>
                                     {needsRestock && (
@@ -2078,9 +2113,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 </div>
                                 <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
                                   <div
-                                    className={`h-2 w-full overflow-hidden rounded-full ${
-                                      calmLight ? 'bg-[#EAECEF]' : 'bg-[#12141D]'
-                                    }`}
+                                    className="h-2 w-full overflow-hidden rounded-full bg-[rgba(12,11,34,0.65)]"
                                     title={`Зарагдсан: ${stat.soldUnits}ш`}
                                   >
                                     <div
@@ -2089,9 +2122,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     />
                                   </div>
                                   <div
-                                    className={`h-2 w-full overflow-hidden rounded-full ${
-                                      calmLight ? 'bg-[#EAECEF]' : 'bg-[#12141D]'
-                                    }`}
+                                    className="h-2 w-full overflow-hidden rounded-full bg-[rgba(12,11,34,0.65)]"
                                     title={`Агуулахын үлдэгдэл: ${stat.currentStock}ш`}
                                   >
                                     <div
@@ -2137,13 +2168,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 {formatCurrency(cat.revenue)} · {cat.units}ш
                               </span>
                             </div>
-                            <div
-                              className={`mt-2 h-2 w-full overflow-hidden rounded-full ${
-                                calmLight ? 'bg-[#EAECEF]' : 'bg-[#12141D]'
-                              }`}
-                            >
+                            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[rgba(12,11,34,0.65)]">
                               <div
-                                className="h-full rounded-full bg-[#6F68D8]"
+                                className="h-full rounded-full bg-[#8E82FA]"
                                 style={{ width: `${pct}%` }}
                               />
                             </div>
@@ -2298,13 +2325,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               {/* Missing Cost Warning */}
               {(profitMetrics.missingCostProductCount > 0 || profitMetrics.missingCostUnits > 0) && (
-                <div
-                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
-                    calmLight
-                      ? 'border-amber-300 bg-amber-50 text-amber-900'
-                      : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
-                  }`}
-                >
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
                   <div className="flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>
@@ -2356,13 +2377,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                   <p
                     className={`font-mono-data mt-2 text-2xl font-semibold ${
-                      profitMetrics.grossProfit >= 0
-                        ? calmLight
-                          ? 'text-emerald-700'
-                          : 'text-emerald-300'
-                        : calmLight
-                        ? 'text-rose-700'
-                        : 'text-rose-300'
+                      profitMetrics.grossProfit >= 0 ? 'text-emerald-300' : 'text-rose-300'
                     }`}
                   >
                     {profitMetrics.grossProfit >= 0 ? '+' : ''}
@@ -2377,11 +2392,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <p className={`text-xs font-medium ${t.textMuted}`}>Ашгийн хувь (Маржин)</p>
                   <p
                     className={`font-mono-data mt-2 text-2xl font-semibold ${
-                      profitMetrics.marginPct >= 0
-                        ? calmLight
-                          ? 'text-[#554DC2]'
-                          : 'text-[#A8A3F5]'
-                        : 'text-rose-400'
+                      profitMetrics.marginPct >= 0 ? 'text-[#A8A3F5]' : 'text-rose-400'
                     }`}
                   >
                     {profitMetrics.marginPct.toFixed(1)}%
@@ -2413,13 +2424,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         : 0;
                     return (
                       <div className="mt-4 space-y-3">
-                        <div
-                          className={`flex h-4 w-full overflow-hidden rounded-full ${
-                            calmLight ? 'bg-[#E9ECF4]' : 'bg-[#232737]'
-                          }`}
-                        >
+                        <div className="flex h-4 w-full overflow-hidden rounded-full bg-[rgba(18,16,48,0.68)]">
                           <div
-                            className="h-full bg-[#6F68D8] transition-all"
+                            className="h-full bg-[#8E82FA] transition-all"
                             style={{ width: `${costPct}%` }}
                           />
                           <div
@@ -2472,9 +2479,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <p
                         className={`font-mono-data mt-1 text-base font-semibold ${
                           profitMetrics.inventoryPotentialProfit >= 0
-                            ? calmLight
-                              ? 'text-emerald-700'
-                              : 'text-emerald-300'
+                            ? 'text-emerald-300'
                             : 'text-rose-400'
                         }`}
                       >
@@ -2579,8 +2584,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-mono-data cursor-pointer ${
                                   row.costPrice !== null
                                     ? t.btnSecondary
-                                    : calmLight
-                                    ? 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
                                     : 'border border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
                                 }`}
                               >
@@ -2600,11 +2603,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <div className="font-mono-data">
                                 <p
                                   className={`font-semibold ${
-                                    row.unitProfit >= 0
-                                      ? calmLight
-                                        ? 'text-emerald-700'
-                                        : 'text-emerald-300'
-                                      : 'text-rose-400'
+                                    row.unitProfit >= 0 ? 'text-emerald-300' : 'text-rose-400'
                                   }`}
                                 >
                                   {row.unitProfit >= 0 ? '+' : ''}
@@ -2629,11 +2628,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <div className="font-mono-data">
                                 <p
                                   className={`font-semibold ${
-                                    row.realizedProfit >= 0
-                                      ? calmLight
-                                        ? 'text-emerald-700'
-                                        : 'text-emerald-300'
-                                      : 'text-rose-400'
+                                    row.realizedProfit >= 0 ? 'text-emerald-300' : 'text-rose-400'
                                   }`}
                                 >
                                   {row.realizedProfit >= 0 ? '+' : ''}
@@ -2656,11 +2651,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <div className="font-mono-data">
                                 <p
                                   className={
-                                    row.potentialProfit >= 0
-                                      ? calmLight
-                                        ? 'text-emerald-700'
-                                        : 'text-emerald-300'
-                                      : 'text-rose-400'
+                                    row.potentialProfit >= 0 ? 'text-emerald-300' : 'text-rose-400'
                                   }
                                 >
                                   {row.potentialProfit >= 0 ? '+' : ''}
@@ -2985,11 +2976,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                               selectedOrder.stockDeducted
-                                ? calmLight
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : 'bg-emerald-500/15 text-emerald-300'
-                                : calmLight
-                                ? 'bg-slate-100 text-slate-600'
+                                ? 'bg-emerald-500/15 text-emerald-300'
                                 : 'bg-white/5 text-[#9BA2B8]'
                             }`}
                           >
@@ -3101,11 +3088,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       {selectedOrder.verifiedBy && (
                         <div className="flex justify-between gap-4">
                           <dt className={`shrink-0 ${t.textMuted}`}>Баталгаажуулсан</dt>
-                          <dd
-                            className={`font-mono-data text-right ${
-                              calmLight ? 'text-emerald-700' : 'text-emerald-300'
-                            }`}
-                          >
+                          <dd className="font-mono-data text-right text-emerald-300">
                             {selectedOrder.verifiedBy}
                           </dd>
                         </div>
@@ -3300,13 +3283,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               {/* Low-stock Warning Banner */}
               {lowStockProducts.length > 0 && (
-                <div
-                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
-                    calmLight
-                      ? 'border-amber-300 bg-amber-50 text-amber-900'
-                      : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
-                  }`}
-                >
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
                   <div className="flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>
@@ -3419,20 +3396,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() =>
-                          void persistCategories(
-                            DEFAULT_STORE_CATEGORIES,
-                            'Анхны 5 ангилал сэргээгдлээ.'
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
-                      >
-                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                        <span>Анхны 5 сэргээх</span>
-                      </button>
                       <button
                         type="button"
                         disabled={busyAction}
@@ -3884,11 +3847,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         draftUnitProfit.unitProfit === null
                           ? t.subCard
                           : draftUnitProfit.unitProfit >= 0
-                          ? calmLight
-                            ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                            : 'border-emerald-500/30 bg-emerald-950/35 text-emerald-200'
-                          : calmLight
-                          ? 'border-rose-300 bg-rose-50 text-rose-900'
+                          ? 'border-emerald-500/30 bg-emerald-950/35 text-emerald-200'
                           : 'border-rose-500/30 bg-rose-950/35 text-rose-200'
                       }`}
                     >
@@ -4615,15 +4574,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               const qty = getSizeStock(product, sz);
                               const cellColor =
                                 qty <= 0
-                                  ? calmLight
-                                    ? 'border-rose-300 bg-rose-50 text-rose-800'
-                                    : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
                                   : qty <= 3
-                                  ? calmLight
-                                    ? 'border-amber-300 bg-amber-50 text-amber-800'
-                                    : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-                                  : calmLight
-                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
                                   : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200';
                               return (
                                 <div
@@ -4809,11 +4762,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               return (
                                 <p
                                   className={`mt-0.5 text-[10px] ${
-                                    unit.unitProfit >= 0
-                                      ? calmLight
-                                        ? 'text-emerald-700'
-                                        : 'text-emerald-300/90'
-                                      : 'text-rose-400'
+                                    unit.unitProfit >= 0 ? 'text-emerald-300/90' : 'text-rose-400'
                                   }`}
                                 >
                                   Өртөг {formatCurrency(unit.costPrice)} ·{' '}
@@ -4850,8 +4799,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                           ? 'bg-rose-500/15 text-rose-400'
                                           : qty <= 3
                                           ? 'bg-amber-500/15 text-amber-400'
-                                          : calmLight
-                                          ? 'bg-[#EEF0F6] text-[#454C60]'
                                           : 'bg-white/5 text-[#9BA2B8]'
                                       }`}
                                     >
@@ -4903,11 +4850,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 }
                                 className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
                                   product.active
-                                    ? calmLight
-                                      ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
-                                      : 'border border-emerald-500/35 text-emerald-300'
-                                    : calmLight
-                                    ? 'border border-rose-300 bg-rose-50 text-rose-800'
+                                    ? 'border border-emerald-500/35 text-emerald-300'
                                     : 'border border-rose-500/35 text-rose-300'
                                 }`}
                               >
@@ -5375,20 +5318,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         type="button"
                         disabled={busyAction}
                         onClick={() =>
-                          void persistCategories(
-                            DEFAULT_STORE_CATEGORIES,
-                            'Анхны 5 ангилал сэргээгдлээ.'
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
-                      >
-                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                        <span>Анхны 5 сэргээх</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() =>
                           void persistCategories(categoriesForm, 'Ангиллын өөрчлөлт хадгалагдлаа.')
                         }
                         className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
@@ -5489,17 +5418,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         «Хэмжээ» хуудсанд харагдах өндөр болон жингийн хязгаарыг эндээс засаад дээрх Хадгалах товчийг дарна уу.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSizeChartsForm(DEFAULT_STORE_SIZE_CHARTS);
-                        showToast('Хэмжээний хүснэгт анхны утга руу буцлаа. Хадгалах товч дарна уу.');
-                      }}
-                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
-                    >
-                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                      <span>Анхны хэмжээ</span>
-                    </button>
                   </div>
 
                   <div className={`inline-flex flex-wrap gap-1 rounded-lg border p-1 ${t.panel}`}>
@@ -6141,9 +6059,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               onClick={() => void handleTogglePromoActive(promo.code)}
                               className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${
                                 promo.active
-                                  ? calmLight
-                                    ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
-                                    : 'border border-emerald-500/35 text-emerald-300'
+                                  ? 'border border-emerald-500/35 text-emerald-300'
                                   : t.btnSecondary
                               }`}
                             >
@@ -6182,10 +6098,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </h2>
                 <dl className="space-y-3 text-xs">
                   <div className={`flex items-center justify-between border-b pb-3 ${t.borderSoft}`}>
-                    <dt className={t.textMuted}>Үндсэн эзэмшигчийн имэйл</dt>
-                    <dd className={`font-mono-data text-right ${t.accentText}`}>
-                      {BOOTSTRAPPED_ADMIN_EMAILS.join(', ')}
-                    </dd>
+                    <dt className={t.textMuted}>Үндсэн эзэмшигчийн эрх</dt>
+                    <dd className="text-right text-emerald-300">Хамгаалагдсан (Нууцлагдсан)</dd>
                   </div>
                   <div className={`flex items-center justify-between border-b pb-3 ${t.borderSoft}`}>
                     <dt className={t.textMuted}>Таны одоогийн Firebase UID</dt>
@@ -6213,7 +6127,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                   <div className="flex items-center justify-between">
                     <dt className={t.textMuted}>Firestore дүрмийн хамгаалалт</dt>
-                    <dd className={calmLight ? 'text-emerald-700' : 'text-emerald-300'}>
+                    <dd className="text-emerald-300">
                       Зөвхөн баталгаажсан админ
                     </dd>
                   </div>
@@ -6225,10 +6139,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Итгэмжлэгдсэн админ UID-ууд (/admins)
                 </h2>
                 <p className={`text-xs ${t.textMuted}`}>
-                  Таны имэйлүүд (
-                  <span className="font-mono-data">{BOOTSTRAPPED_ADMIN_EMAILS.join(', ')}</span>)
-                  үргэлж бүрэн эрхтэй байна. Хэрэв хүсвэл доорх хэсэгт баталгаажсан өөр Google UID
-                  нэмнэ үү.
+                  Үндсэн эзэмшигчийн эрх системд хамгаалагдсан байна. Хэрэв хүсвэл доорх хэсэгт
+                  баталгаажсан өөр Google UID нэмж админ эрх олгоно уу.
                 </p>
 
                 <form
@@ -6288,15 +6200,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   ))}
                   {adminUsers.length === 0 && (
                     <li className={`py-4 text-xs ${t.textMuted}`}>
-                      Нэмэлт итгэмжлэгдсэн админ бүртгэгдээгүй байна. Одоогоор зөвхөн{' '}
-                      {BOOTSTRAPPED_ADMIN_EMAILS.join(', ')} хандах эрхтэй.
+                      Нэмэлт итгэмжлэгдсэн админ бүртгэгдээгүй байна. Одоогоор зөвхөн үндсэн
+                      эзэмшигчийн эрх идэвхтэй байна.
                     </li>
                   )}
                 </ul>
               </div>
+
+              <div className={`space-y-4 rounded-xl border p-6 lg:col-span-12 ${t.card}`}>
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h2 className={`text-base font-semibold ${t.textPrimary}`}>
+                      Мэдээллийн сангийн нөөц ба шилжүүлэг (JSON)
+                    </h2>
+                    <p className={`mt-1 text-xs ${t.textMuted}`}>
+                      Вэбийн бүх текст, ангилал, хэмжээний хүснэгт, банкны тохиргоо болон бараануудыг
+                      нөөцөлж хадгалах эсвэл өөр Firebase төсөл рүү шилжүүлэхдээ нэг дарж сэргээнэ.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={handleExportStoreBackup}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Бүрэн нөөц татах (JSON)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => backupFileInputRef.current?.click()}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs cursor-pointer ${t.btnPrimary}`}
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Нөөц файлаас сэргээх</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </main>
+        </div>
       </div>
     </div>
 
@@ -6440,9 +6387,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label="Хүргэлтийн шошго хэвлэх"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm print:hidden"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md print:hidden"
           >
-            <div className="flex max-h-[90vh] w-full max-w-2xl flex-col space-y-4 rounded-xl border border-slate-700 bg-[#181B26] p-5 shadow-2xl">
+            <div className="admin-glass flex max-h-[90vh] w-full max-w-2xl flex-col space-y-4 rounded-xl border border-[rgba(154,146,255,0.28)] p-5 shadow-2xl">
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-white">
                   {isBatch

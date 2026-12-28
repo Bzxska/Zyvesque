@@ -14,6 +14,13 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPhoneHash(phoneHash) {
+      return phoneHash is string
+        && phoneHash.size() >= 19
+        && phoneHash.size() <= 64
+        && phoneHash.matches('^ph_[a-f0-9]{16,40}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -32,8 +39,10 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'baasankhuu.ma@gmail.com' ||
-        request.auth.token.email == 'baasankhuu1470@gmail.com' ||
+        (request.auth.token.email is string && (
+          request.auth.token.email.lower() == 'baasankhuu.ma@gmail.com' ||
+          request.auth.token.email.lower() == 'baasankhuu1470@gmail.com'
+        )) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -337,6 +346,32 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isAdmin();
       allow delete: if isValidId(lookupId) && isAdmin();
+    }
+
+    match /phoneOrderStatus/{phoneHash} {
+      allow read, write: if false;
+
+      match /orders/{orderNumber} {
+        allow get: if isValidPhoneHash(phoneHash) && isValidId(orderNumber);
+        allow list: if isValidPhoneHash(phoneHash);
+        allow create: if isValidPhoneHash(phoneHash)
+          && isValidId(orderNumber)
+          && isValidOrderStatusLookup(incoming())
+          && incoming().orderNumber == orderNumber
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            incoming().status == 'pending_verification' || isAdmin()
+          );
+        allow update: if isValidPhoneHash(phoneHash)
+          && isValidId(orderNumber)
+          && isValidOrderStatusLookup(incoming())
+          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+          && incoming().orderNumber == existing().orderNumber
+          && incoming().updatedAt == request.time
+          && isAdmin();
+        allow delete: if isValidPhoneHash(phoneHash) && isValidId(orderNumber) && isAdmin();
+      }
     }
 
     match /promoUsage/{promoCode} {

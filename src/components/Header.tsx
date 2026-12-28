@@ -152,6 +152,17 @@ export const Header: React.FC<HeaderProps> = ({
         </nav>
 
         <div className="flex items-center gap-2 justify-self-end shrink-0">
+          {user && isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              aria-label="Админ самбар нээх"
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[rgba(132,124,250,0.38)] bg-[#141232]/90 px-2.5 text-xs font-medium text-[#D7D2FF] hover:border-[#A9A0FF] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A9A0FF]"
+            >
+              <Shield className="h-3.5 w-3.5 text-[#A9A0FF]" aria-hidden="true" />
+              <span className="hidden sm:inline">Админ</span>
+            </button>
+          )}
           {user ? (
             <div ref={menuRef} className="relative">
               <button

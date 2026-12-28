@@ -504,6 +504,10 @@
       "schema": { "$ref": "#/entities/OrderStatusLookup" },
       "description": "PII-free order status lookup keyed by hashed orderNumber + phone; direct get only (no list), guest create as pending_verification, admin-only status updates and deletes."
     },
+    "/phoneOrderStatus/{phoneHash}/orders/{orderNumber}": {
+      "schema": { "$ref": "#/entities/OrderStatusLookup" },
+      "description": "PII-free order status entries grouped under a SHA-256 hashed phone number for cross-device phone-only order tracking; scoped reads under a valid phoneHash, guest create as pending_verification, admin-only updates and deletes."
+    },
     "/promoUsage/{promoCode}": {
       "schema": { "$ref": "#/entities/PromoUsage" },
       "description": "Live promo code redemption counters; direct get for checkout validation, atomic +1 increment on order checkout, admin list/reset/delete."

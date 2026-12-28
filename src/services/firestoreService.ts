@@ -16,14 +16,12 @@ import {
   Timestamp,
   updateDoc,
   where,
-  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, BOOTSTRAPPED_ADMIN_EMAILS, db, googleProvider } from '../firebase';
 import {
   DEFAULT_SITE_CONTENT,
   DEFAULT_STORE_CONFIG,
-  SEED_PRODUCTS,
 } from '../data/seedCatalog';
 import type {
   AdminUserRecord,
@@ -43,6 +41,7 @@ import {
   buildDefaultTransferRef,
   buildOrderItemsSummary,
   buildOrderLookupId,
+  buildPhoneLookupHash,
   calculateOrderSummary,
   computeTotalStockFromSizes,
   generateOrderNumber,
@@ -116,24 +115,45 @@ export async function signOutUser(): Promise<void> {
   await signOut(auth);
 }
 
+export function getUserCandidateEmails(user: User | null): string[] {
+  if (!user) return [];
+  const emails = new Set<string>();
+  if (user.email?.trim()) {
+    emails.add(user.email.trim().toLowerCase());
+  }
+  for (const provider of user.providerData ?? []) {
+    if (provider?.email?.trim()) {
+      emails.add(provider.email.trim().toLowerCase());
+    }
+  }
+  return Array.from(emails);
+}
+
+export function isVerifiedAuthUser(user: User | null): boolean {
+  if (!user) return false;
+  if (user.emailVerified) return true;
+  return (user.providerData ?? []).some((p) => p?.providerId === 'google.com');
+}
+
 export async function checkIsAdmin(user: User | null): Promise<boolean> {
-  if (!user || !user.emailVerified) return false;
-  const normalizedEmail = user.email?.toLowerCase();
+  if (!user || !isVerifiedAuthUser(user)) return false;
+  const candidateEmails = getUserCandidateEmails(user);
   if (
-    normalizedEmail &&
-    BOOTSTRAPPED_ADMIN_EMAILS.some((email) => email.toLowerCase() === normalizedEmail)
+    candidateEmails.some((candidate) =>
+      BOOTSTRAPPED_ADMIN_EMAILS.some((email) => email.toLowerCase() === candidate)
+    )
   ) {
     return true;
   }
-  const path = `admins/${user.uid}`;
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists();
   } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      return false;
-    }
-    handleFirestoreError(error, OperationType.GET, path);
+    console.warn(
+      'Admin role check fallback to false:',
+      error instanceof Error ? error.message : String(error)
+    );
+    return false;
   }
 }
 
@@ -169,7 +189,7 @@ export function subscribeProducts(
     q,
     (snapshot) => {
       if (snapshot.empty) {
-        onData(sortCatalogProducts(SEED_PRODUCTS));
+        onData([]);
         return;
       }
       const list: Product[] = snapshot.docs.map((d) => {
@@ -298,7 +318,7 @@ function parsePromoCodesArray(raw: unknown): PromoCode[] | undefined {
 }
 
 export function subscribeStoreConfig(
-  onData: (config: StoreConfig) => void,
+  onData: (config: StoreConfig, existsInDb: boolean) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'storeConfig/main';
@@ -306,32 +326,35 @@ export function subscribeStoreConfig(
     doc(db, 'storeConfig', 'main'),
     (snap) => {
       if (!snap.exists()) {
-        onData(DEFAULT_STORE_CONFIG);
+        onData(DEFAULT_STORE_CONFIG, false);
         return;
       }
       const data = snap.data();
-      onData({
-        bankName: String(data.bankName ?? DEFAULT_STORE_CONFIG.bankName),
-        accountHolder: String(data.accountHolder ?? DEFAULT_STORE_CONFIG.accountHolder),
-        accountNumber: String(data.accountNumber ?? DEFAULT_STORE_CONFIG.accountNumber),
-        transferInstructions: String(
-          data.transferInstructions ?? DEFAULT_STORE_CONFIG.transferInstructions
-        ),
-        currency: String(data.currency ?? DEFAULT_STORE_CONFIG.currency),
-        freeShippingThreshold: Number(
-          data.freeShippingThreshold ?? DEFAULT_STORE_CONFIG.freeShippingThreshold
-        ),
-        flatShippingFee: Number(data.flatShippingFee ?? DEFAULT_STORE_CONFIG.flatShippingFee),
-        categories: parseCategoriesArray(data.categories),
-        promoCodes: parsePromoCodesArray(data.promoCodes) ?? DEFAULT_STORE_CONFIG.promoCodes,
-        sizeCharts: resolveStoreSizeCharts({
-          sizeCharts: data.sizeCharts as StoreConfig['sizeCharts'],
-        }),
-        siteContent: parseSiteContentMap(data.siteContent),
-        textOffsets: sanitizeTextOffsets(data.textOffsets),
-        textStyles: sanitizeTextStyles(data.textStyles),
-        customTexts: sanitizeCustomTexts(data.customTexts),
-      });
+      onData(
+        {
+          bankName: String(data.bankName ?? DEFAULT_STORE_CONFIG.bankName),
+          accountHolder: String(data.accountHolder ?? DEFAULT_STORE_CONFIG.accountHolder),
+          accountNumber: String(data.accountNumber ?? DEFAULT_STORE_CONFIG.accountNumber),
+          transferInstructions: String(
+            data.transferInstructions ?? DEFAULT_STORE_CONFIG.transferInstructions
+          ),
+          currency: String(data.currency ?? DEFAULT_STORE_CONFIG.currency),
+          freeShippingThreshold: Number(
+            data.freeShippingThreshold ?? DEFAULT_STORE_CONFIG.freeShippingThreshold
+          ),
+          flatShippingFee: Number(data.flatShippingFee ?? DEFAULT_STORE_CONFIG.flatShippingFee),
+          categories: parseCategoriesArray(data.categories),
+          promoCodes: parsePromoCodesArray(data.promoCodes) ?? [],
+          sizeCharts: resolveStoreSizeCharts({
+            sizeCharts: data.sizeCharts as StoreConfig['sizeCharts'],
+          }),
+          siteContent: parseSiteContentMap(data.siteContent),
+          textOffsets: sanitizeTextOffsets(data.textOffsets),
+          textStyles: sanitizeTextStyles(data.textStyles),
+          customTexts: sanitizeCustomTexts(data.customTexts),
+        },
+        true
+      );
     },
     (error) => {
       try {
@@ -731,52 +754,67 @@ async function syncOrderStatusLookup(params: {
   total: number;
   mode: 'create' | 'upsert';
 }): Promise<void> {
-  const lookupId = await buildOrderLookupId(params.orderNumber, params.customerPhone);
-  if (!lookupId) return;
-
   const cleanOrderNumber = truncateForBlueprint(
     params.orderNumber.trim().toUpperCase().replace(/[^A-Z0-9-]/g, ''),
-    40
+    32
   );
   if (cleanOrderNumber.length < 4) return;
 
-  const ref = doc(db, 'orderStatus', lookupId);
+  const [lookupId, phoneHash] = await Promise.all([
+    buildOrderLookupId(cleanOrderNumber, params.customerPhone),
+    buildPhoneLookupHash(params.customerPhone),
+  ]);
+
   const itemsSummary = buildOrderItemsSummary(params.items);
   const itemsCount = Math.min(100, Math.max(1, Math.floor(Number(params.itemsCount) || 1)));
   const total = Math.min(505000000, Math.max(0, Number(params.total) || 0));
 
-  try {
-    if (params.mode === 'upsert') {
-      const existing = await getDoc(ref);
-      if (existing.exists()) {
-        await updateDoc(ref, {
-          status: params.status,
-          itemsCount,
-          itemsSummary,
-          total,
-          updatedAt: serverTimestamp(),
-        });
-        return;
+  const upsertPublicDoc = async (ref: ReturnType<typeof doc>, label: string) => {
+    try {
+      if (params.mode === 'upsert') {
+        const existing = await getDoc(ref);
+        if (existing.exists()) {
+          await updateDoc(ref, {
+            status: params.status,
+            itemsCount,
+            itemsSummary,
+            total,
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        }
       }
-    }
 
-    await setDoc(ref, {
-      orderNumber: cleanOrderNumber,
-      status: params.status,
-      itemsCount,
-      itemsSummary,
-      total,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    // Non-fatal: checkout and admin updates must still succeed even if
-    // updated Firestore rules for /orderStatus are not yet published.
-    console.warn(
-      'orderStatus sync skipped:',
-      error instanceof Error ? error.message : String(error)
+      await setDoc(ref, {
+        orderNumber: cleanOrderNumber,
+        status: params.status,
+        itemsCount,
+        itemsSummary,
+        total,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      console.warn(
+        `${label} sync skipped:`,
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+  };
+
+  const writes: Promise<void>[] = [];
+  if (phoneHash) {
+    writes.push(
+      upsertPublicDoc(
+        doc(db, 'phoneOrderStatus', phoneHash, 'orders', cleanOrderNumber),
+        'phoneOrderStatus'
+      )
     );
   }
+  if (lookupId) {
+    writes.push(upsertPublicDoc(doc(db, 'orderStatus', lookupId), 'orderStatus'));
+  }
+  await Promise.all(writes);
 }
 
 export type OrderStatusLookupResult =
@@ -784,6 +822,56 @@ export type OrderStatusLookupResult =
   | { state: 'not_found' }
   | { state: 'invalid_input' }
   | { state: 'rules_pending' };
+
+export type PhoneOrdersLookupResult =
+  | { state: 'found'; records: PublicOrderStatus[] }
+  | { state: 'not_found' }
+  | { state: 'invalid_input' }
+  | { state: 'rules_pending' };
+
+function mapPublicOrderStatusDoc(id: string, data: Record<string, unknown>): PublicOrderStatus {
+  const rawSummary = Array.isArray(data.itemsSummary)
+    ? data.itemsSummary.map(String).filter((line) => line.trim().length > 0)
+    : [];
+  const status = (data.status as OrderStatus) ?? 'pending_verification';
+  return {
+    id,
+    orderNumber: String(data.orderNumber ?? ''),
+    status,
+    itemsCount: Number(data.itemsCount ?? rawSummary.length ?? 1),
+    itemsSummary: rawSummary,
+    total: Number(data.total ?? 0),
+    createdAtMs: toMillis(data.createdAt),
+    updatedAtMs: toMillis(data.updatedAt),
+  };
+}
+
+export async function lookupOrdersByPhonePublic(
+  customerPhone: string
+): Promise<PhoneOrdersLookupResult> {
+  const phoneHash = await buildPhoneLookupHash(customerPhone);
+  if (!phoneHash) {
+    return { state: 'invalid_input' };
+  }
+
+  try {
+    const q = query(collection(db, 'phoneOrderStatus', phoneHash, 'orders'), limit(20));
+    const snapshot = await getDocs(q);
+    if (snapshot.empty) {
+      return { state: 'not_found' };
+    }
+    const records = snapshot.docs
+      .map((d) => mapPublicOrderStatusDoc(d.id, d.data()))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return { state: 'found', records };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (msg.includes('permission') || msg.includes('missing or insufficient')) {
+      return { state: 'rules_pending' };
+    }
+    throw error;
+  }
+}
 
 export async function lookupOrderStatusPublic(
   orderNumber: string,
@@ -799,23 +887,9 @@ export async function lookupOrderStatusPublic(
     if (!snap.exists()) {
       return { state: 'not_found' };
     }
-    const data = snap.data();
-    const rawSummary = Array.isArray(data.itemsSummary)
-      ? data.itemsSummary.map(String).filter((line) => line.trim().length > 0)
-      : [];
-    const status = (data.status as OrderStatus) ?? 'pending_verification';
     return {
       state: 'found',
-      record: {
-        id: snap.id,
-        orderNumber: String(data.orderNumber ?? ''),
-        status,
-        itemsCount: Number(data.itemsCount ?? rawSummary.length ?? 1),
-        itemsSummary: rawSummary,
-        total: Number(data.total ?? 0),
-        createdAtMs: toMillis(data.createdAt),
-        updatedAtMs: toMillis(data.updatedAt),
-      },
+      record: mapPublicOrderStatusDoc(snap.id, snap.data()),
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
@@ -1109,44 +1183,43 @@ export async function upsertProductAdmin(product: Product, isNew: boolean): Prom
       return;
     }
 
-    const existingCatalog = await getDocs(query(collection(db, 'products'), limit(1)));
-    if (existingCatalog.empty) {
-      const batch = writeBatch(db);
-      let includedTarget = false;
-      for (const seed of SEED_PRODUCTS) {
-        const target = seed.id === cleanId ? { ...product, id: cleanId } : seed;
-        if (seed.id === cleanId) includedTarget = true;
-        batch.set(doc(db, 'products', target.id), buildCreateProductPayload(target));
-      }
-      if (!includedTarget) {
-        batch.set(ref, buildCreateProductPayload({ ...product, id: cleanId }));
-      }
-      await batch.commit();
-      return;
-    }
-
     await setDoc(ref, buildCreateProductPayload({ ...product, id: cleanId }));
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
   }
 }
 
-export async function seedCatalogToFirestore(): Promise<void> {
-  const path = 'products';
-  try {
-    const batch = writeBatch(db);
-    for (const product of SEED_PRODUCTS) {
-      const ref = doc(db, 'products', product.id);
-      batch.set(ref, buildCreateProductPayload(product));
-    }
-    batch.set(doc(db, 'storeConfig', 'main'), {
-      ...DEFAULT_STORE_CONFIG,
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+export async function importStoreBackupAdmin(backup: {
+  storeConfig?: StoreConfig;
+  products?: Product[];
+  productCosts?: Record<string, number>;
+}): Promise<{ productsImported: number; configImported: boolean }> {
+  let configImported = false;
+  let productsImported = 0;
+
+  if (backup.storeConfig) {
+    await updateStoreConfigAdmin(backup.storeConfig);
+    configImported = true;
   }
+
+  if (Array.isArray(backup.products)) {
+    for (const product of backup.products) {
+      if (!product || typeof product !== 'object' || !product.id || !product.name) continue;
+      await upsertProductAdmin(product, false);
+      productsImported += 1;
+    }
+  }
+
+  if (backup.productCosts && typeof backup.productCosts === 'object') {
+    for (const [productId, rawCost] of Object.entries(backup.productCosts)) {
+      const cost = Number(rawCost);
+      if (productId && Number.isFinite(cost) && cost >= 0) {
+        await setProductCostAdmin(productId, cost);
+      }
+    }
+  }
+
+  return { productsImported, configImported };
 }
 
 export async function updateStoreConfigAdmin(config: StoreConfig): Promise<void> {
@@ -1275,11 +1348,25 @@ export async function deleteOrderAdmin(orderId: string): Promise<void> {
   }
 
   if (orderNumber && customerPhone) {
+    const cleanOrderNumber = truncateForBlueprint(
+      orderNumber.trim().toUpperCase().replace(/[^A-Z0-9-]/g, ''),
+      32
+    );
     try {
-      const lookupId = await buildOrderLookupId(orderNumber, customerPhone);
+      const [lookupId, phoneHash] = await Promise.all([
+        buildOrderLookupId(orderNumber, customerPhone),
+        buildPhoneLookupHash(customerPhone),
+      ]);
+      const deletes: Promise<void>[] = [];
       if (lookupId) {
-        await deleteDoc(doc(db, 'orderStatus', lookupId));
+        deletes.push(deleteDoc(doc(db, 'orderStatus', lookupId)));
       }
+      if (phoneHash && cleanOrderNumber.length >= 4) {
+        deletes.push(
+          deleteDoc(doc(db, 'phoneOrderStatus', phoneHash, 'orders', cleanOrderNumber))
+        );
+      }
+      await Promise.allSettled(deletes);
     } catch {
       // Non-fatal cleanup
     }
@@ -1289,17 +1376,6 @@ export async function deleteOrderAdmin(orderId: string): Promise<void> {
 export async function deleteProductAdmin(productId: string): Promise<void> {
   const path = `products/${productId}`;
   try {
-    const existingCatalog = await getDocs(query(collection(db, 'products'), limit(1)));
-    if (existingCatalog.empty) {
-      const batch = writeBatch(db);
-      for (const seed of SEED_PRODUCTS) {
-        if (seed.id !== productId) {
-          batch.set(doc(db, 'products', seed.id), buildCreateProductPayload(seed));
-        }
-      }
-      await batch.commit();
-      return;
-    }
     await deleteDoc(doc(db, 'products', productId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);

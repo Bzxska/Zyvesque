@@ -93,6 +93,16 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
         </div>
       )}
 
+      {featuredProducts.length === 0 ? (
+        <div className="cosmic-glass mt-8 rounded-md border border-[rgba(132,124,250,0.22)] p-10 text-center">
+          <p className="text-sm font-medium text-[#F2F0FA]">
+            Одоогоор нэмэгдсэн загвар байхгүй байна.
+          </p>
+          <p className="mt-1 text-xs text-[#9B9BC2]">
+            Админ самбараас шинэ загвар нэмэхэд энд шууд харагдана.
+          </p>
+        </div>
+      ) : (
       <div className="mt-8 grid grid-cols-2 gap-3 sm:gap-5 md:gap-6 lg:grid-cols-3">
         {featuredProducts.map((product) => {
           const totalStock = getTotalProductStock(product);
@@ -188,6 +198,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
             );
           })}
         </div>
+      )}
 
         {hasRemainingBtn && (
           <div className="mt-8 flex justify-center">

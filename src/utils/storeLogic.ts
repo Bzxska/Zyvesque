@@ -33,35 +33,76 @@ import type {
 
 export type { BottomSizeRow, ProductCustomSizeChart, TopSizeRow };
 
-const LEGACY_SITE_CONTENT_DEFAULTS: Partial<Record<keyof SiteContent, string>> = {
-  heroSeasonTag: 'ЦУВРАЛ 04 · 2026 ОНЫ УЛИРАЛ',
-  heroTitlePrefix: 'Хар Обсидиан ба',
-  heroTitleHighlight: 'Сансрын Хром',
-  heroTitleScript: 'Шөнийн Цуврал',
-  heroSubtitle:
-    'Тусгайлан сүлжсэн 520 GSM зузаан хөвөн даавуу, 3 давхар хамгаалалтын гадуур хувцас болон шингэн хром бэлгэдэл. Шууд банкны шилжүүлгээр захиалж, бодит цагийн системээр баталгаажуулалт хийнэ.',
-  heroPrimaryCta: 'ЦУГЛУУЛГА ҮЗЭХ',
-  heroTrust1: 'Хязгаарлагдмал тоо',
-  heroTrust2: 'Банкны шилжүүлгээр төлөх',
-  heroTrust3: 'Дэлхий даяар DHL хүргэлт',
-  heroRightLabel: 'АРХИВ #04',
-  heroShowcaseFooter: '365 / ЦУВРАЛ 04',
-  heroRightTag: 'ЦУВРАЛ 04',
-  heroRightNote: 'Цөөн тоогоор урласан зургаан техник загвар.',
-  spec1Label: 'ДААВУУНЫ ЖИН',
-  spec1Value: '520 GSM',
-  spec2Label: 'ТӨЛБӨРИЙН НӨХЦӨЛ',
-  spec2Value: 'Банкны шилжүүлэг',
-  spec3Label: 'БАТАЛГААЖУУЛАЛТ',
-  spec3Value: '24 цагийн дотор',
-  featuredKicker: '01. ZYVESQUE ЦУВРАЛ 04',
-  collectionKicker: 'БҮРЭН КАТАЛОГ · ЦУВРАЛ 04',
-  cartEmptyBody: 'Банкны шилжүүлгээр захиалахын тулд Цуврал 04-ийн загваруудаас нэмнэ үү.',
-  footerTagline: 'Техник Стритвэр · Шууд Банкны Шилжүүлэг · © 2026 ZYVESQUE LLC',
-  noRefundPolicyTitle: 'Буцаалтын бодлого · Буцаах боломжгүй',
-  noRefundPolicyText:
-    'Бүх захиалга эцсийн борлуулалт бөгөөд төлбөр шилжүүлсний дараа бараа буцаах, мөнгө буцаан олголт хийгдэхгүй тул хэмжээ, загвараа захиалахаас өмнө сайтар шалгана уу.',
-};
+export interface StoreBackupSnapshot {
+  version: 1;
+  savedAt: string;
+  projectId?: string;
+  databaseId?: string;
+  storeConfig: StoreConfig;
+  products: Product[];
+  productCosts?: Record<string, number>;
+}
+
+const STORE_CONFIG_CACHE_PREFIX = 'zyvesque_store_config_v1:';
+const LAST_BACKUP_SNAPSHOT_KEY = 'zyvesque_last_store_backup_v1';
+
+export function loadCachedStoreConfig(
+  projectId: string,
+  databaseId: string
+): StoreConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(
+      `${STORE_CONFIG_CACHE_PREFIX}${projectId}:${databaseId}`
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoreConfig;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.bankName !== 'string') {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedStoreConfig(
+  projectId: string,
+  databaseId: string,
+  config: StoreConfig
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `${STORE_CONFIG_CACHE_PREFIX}${projectId}:${databaseId}`,
+      JSON.stringify(config)
+    );
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+export function loadLastStoreBackup(): StoreBackupSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_BACKUP_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoreBackupSnapshot;
+    if (!parsed || typeof parsed !== 'object' || !parsed.storeConfig) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastStoreBackup(snapshot: StoreBackupSnapshot): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LAST_BACKUP_SNAPSHOT_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 export function mergeSiteContent(partial?: Partial<SiteContent> | null): SiteContent {
   if (!partial) return DEFAULT_SITE_CONTENT;
@@ -69,14 +110,7 @@ export function mergeSiteContent(partial?: Partial<SiteContent> | null): SiteCon
   for (const key of Object.keys(DEFAULT_SITE_CONTENT) as Array<keyof SiteContent>) {
     const val = partial[key];
     if (typeof val === 'string') {
-      if (val.trim().length === 0) {
-        merged[key] = '';
-        continue;
-      }
-      if (LEGACY_SITE_CONTENT_DEFAULTS[key] && val.trim() === LEGACY_SITE_CONTENT_DEFAULTS[key]) {
-        continue;
-      }
-      merged[key] = val;
+      merged[key] = val.trim().length === 0 ? '' : val;
     }
   }
   return merged;
@@ -2284,6 +2318,33 @@ export async function buildOrderLookupId(
   const part1 = (h1 >>> 0).toString(16).padStart(8, '0');
   const part2 = (h2 >>> 0).toString(16).padStart(8, '0');
   return `trk_${part1}${part2}`;
+}
+
+export async function buildPhoneLookupHash(customerPhone: string): Promise<string> {
+  const cleanPhone = normalizeLookupPhoneDigits(customerPhone);
+  if (cleanPhone.length < 8) return '';
+
+  const payload = `zyv-phone-v1::${cleanPhone}`;
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const encoded = new TextEncoder().encode(payload);
+    const hashBuf = await subtle.digest('SHA-256', encoded);
+    const hex = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return `ph_${hex.slice(0, 40)}`;
+  }
+
+  let h1 = 0xdeadbeef ^ payload.length;
+  let h2 = 0x41c6ce57 ^ payload.length;
+  for (let i = 0; i < payload.length; i++) {
+    const ch = payload.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const part2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `ph_${part1}${part2}`;
 }
 
 export const CART_STORAGE_KEY = 'zyv-cart-v1';

@@ -21,8 +21,12 @@ import {
   type StorefrontView,
   useVisualEditor,
 } from './components/VisualTextEditor';
-import { DEFAULT_STORE_CONFIG, SEED_PRODUCTS } from './data/seedCatalog';
-import { auth } from './firebase';
+import { DEFAULT_STORE_CONFIG } from './data/seedCatalog';
+import {
+  ACTIVE_FIREBASE_DATABASE_ID,
+  ACTIVE_FIREBASE_PROJECT_ID,
+  auth,
+} from './firebase';
 import {
   addAdminUserAdmin,
   checkIsAdmin,
@@ -30,9 +34,9 @@ import {
   deleteOrderAdmin,
   deleteProductAdmin,
   deleteProductCostAdmin,
+  importStoreBackupAdmin,
   removeAdminUserAdmin,
   resetPromoUsageAdmin,
-  seedCatalogToFirestore,
   setProductCostAdmin,
   signInWithGoogle,
   signOutUser,
@@ -65,32 +69,50 @@ import type {
   TextStyleOverride,
 } from './types/store';
 import {
+  type StoreBackupSnapshot,
   filterProducts,
   getFirstAvailableSize,
   getNextProductReleaseMs,
   getSizeStock,
   hasVisibleText,
   isProductReleased,
+  loadCachedStoreConfig,
+  loadLastStoreBackup,
   loadPersistedCart,
   mergeSiteContent,
   recommendSize,
   reconcileCartWithCatalog,
   resolveStoreCategories,
   resolveStoreSizeCharts,
+  saveCachedStoreConfig,
+  saveLastStoreBackup,
   savePersistedCart,
   sortProductsByOption,
 } from './utils/storeLogic';
 
+function normalizedPathname(): string {
+  return window.location.pathname.replace(/\/+$/, '').toLowerCase() || '/';
+}
+
 function isAdminLocation(): boolean {
-  return window.location.pathname === '/admin' || window.location.hash === '#admin';
+  const path = normalizedPathname();
+  const hash = window.location.hash.replace(/\/+$/, '').toLowerCase();
+  return (
+    path === '/admin' ||
+    path.startsWith('/admin/') ||
+    hash === '#admin' ||
+    hash === '#/admin'
+  );
 }
 
 function isCollectionLocation(): boolean {
-  return window.location.pathname === '/collection' || window.location.hash === '#collection-page';
+  const path = normalizedPathname();
+  return path === '/collection' || window.location.hash === '#collection-page';
 }
 
 function isSizingLocation(): boolean {
-  return window.location.pathname === '/sizing' || window.location.hash === '#sizing-page';
+  const path = normalizedPathname();
+  return path === '/sizing' || window.location.hash === '#sizing-page';
 }
 
 function resolveViewFromLocation(): 'store' | 'collection' | 'sizing' | 'admin' {
@@ -106,15 +128,24 @@ export default function App() {
   );
   const [isVisualEditMode, setIsVisualEditMode] = useState(false);
   const [authReady, setAuthReady] = useState(false);
+  const [adminChecking, setAdminChecking] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Storefront data
-  const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
+  // Storefront data (live Firestore only — no template catalog fallback)
+  const [products, setProducts] = useState<Product[]>([]);
   const [productsSynced, setProductsSynced] = useState(false);
   const [dropClockMs, setDropClockMs] = useState(() => Date.now());
-  const [storeConfig, setStoreConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
+  const [storeConfig, setStoreConfig] = useState<StoreConfig>(
+    () =>
+      loadCachedStoreConfig(ACTIVE_FIREBASE_PROJECT_ID, ACTIVE_FIREBASE_DATABASE_ID) ??
+      DEFAULT_STORE_CONFIG
+  );
+  const [storeConfigExistsInDb, setStoreConfigExistsInDb] = useState<boolean | null>(null);
+  const [previousProjectBackup, setPreviousProjectBackup] = useState<StoreBackupSnapshot | null>(
+    () => loadLastStoreBackup()
+  );
   const [selectedCategory, setSelectedCategory] = useState<'All' | ProductCategory>('All');
   const [sortBy, setSortBy] = useState<ProductSortOption>('featured');
   const [searchQuery, setSearchQuery] = useState('');
@@ -151,20 +182,36 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
+      if (!active) return;
       setUser(nextUser);
       if (nextUser) {
-        const adminFlag = await checkIsAdmin(nextUser);
-        setIsAdmin(adminFlag);
+        setAdminChecking(true);
+        try {
+          const adminFlag = await checkIsAdmin(nextUser);
+          if (active) setIsAdmin(adminFlag);
+        } catch {
+          if (active) setIsAdmin(false);
+        } finally {
+          if (active) {
+            setAdminChecking(false);
+            setAuthReady(true);
+          }
+        }
       } else {
         setIsAdmin(false);
+        setAdminChecking(false);
+        setAuthReady(true);
       }
-      setAuthReady(true);
     });
-    return () => unsubAuth();
+    return () => {
+      active = false;
+      unsubAuth();
+    };
   }, []);
 
-  // Public catalog & bank config listeners
+  // Public catalog & bank config listeners (live Firestore database only)
   useEffect(() => {
     const unsubProducts = subscribeProducts(
       (list) => {
@@ -172,19 +219,43 @@ export default function App() {
         setProductsSynced(true);
       },
       () => {
-        setProducts(SEED_PRODUCTS);
         setProductsSynced(true);
       }
     );
     const unsubConfig = subscribeStoreConfig(
-      (cfg) => setStoreConfig(cfg),
-      () => setStoreConfig(DEFAULT_STORE_CONFIG)
+      (cfg, existsInDb) => {
+        setStoreConfig(cfg);
+        setStoreConfigExistsInDb(existsInDb);
+        if (existsInDb) {
+          saveCachedStoreConfig(ACTIVE_FIREBASE_PROJECT_ID, ACTIVE_FIREBASE_DATABASE_ID, cfg);
+        }
+      },
+      () => {
+        setStoreConfigExistsInDb(false);
+      }
     );
     return () => {
       unsubProducts();
       unsubConfig();
     };
   }, []);
+
+  // Keep a local recovery snapshot whenever live database data exists (helps when switching Firebase projects)
+  useEffect(() => {
+    if (!productsSynced) return;
+    if (!storeConfigExistsInDb && products.length === 0) return;
+    const snap: StoreBackupSnapshot = {
+      version: 1,
+      savedAt: new Date().toISOString(),
+      projectId: ACTIVE_FIREBASE_PROJECT_ID,
+      databaseId: ACTIVE_FIREBASE_DATABASE_ID,
+      storeConfig,
+      products,
+      ...(Object.keys(productCosts).length > 0 ? { productCosts } : {}),
+    };
+    saveLastStoreBackup(snap);
+    setPreviousProjectBackup(snap);
+  }, [productsSynced, storeConfigExistsInDb, storeConfig, products, productCosts]);
 
   // Scheduled drop auto-unlock timer (triggers exact instant releaseAt passes)
   useEffect(() => {
@@ -450,8 +521,13 @@ export default function App() {
 
   const handleSignInGoogle = async (): Promise<User | null> => {
     setAuthError(null);
+    setAdminChecking(true);
     try {
       const signedInUser = await signInWithGoogle();
+      setUser(signedInUser);
+      const adminFlag = await checkIsAdmin(signedInUser);
+      setIsAdmin(adminFlag);
+      setAuthReady(true);
       const label = signedInUser.displayName?.split(' ')[0] || signedInUser.email || 'Хэрэглэгч';
       setBagToast(`${label} — амжилттай нэвтэрлээ`);
       setTimeout(() => setBagToast(null), 2600);
@@ -466,18 +542,38 @@ export default function App() {
         );
       } else if (code === 'auth/popup-blocked') {
         setAuthError('Хөтчийн pop-up цонх хаагдсан байна. Pop-up зөвшөөрөөд дахин оролдоно уу.');
-      } else if (code && code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-        setAuthError(`Нэвтрэхэд алдаа гарлаа (${code}).`);
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Firebase төсөл дээр Google нэвтрэлт идэвхжээгүй байна. Firebase Console → Authentication → Sign-in method хэсгээс Google-г идэвхжүүлнэ үү.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Интернэт холболтын алдаа гарлаа. Холболтоо шалгаад дахин оролдоно уу.');
+      } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        const detail =
+          code || (err instanceof Error ? err.message : 'Тодорхойгүй алдаа');
+        setAuthError(`Нэвтрэхэд алдаа гарлаа (${detail}).`);
       }
       return null;
+    } finally {
+      setAdminChecking(false);
     }
   };
 
   const handleSignOut = async (): Promise<void> => {
     setAuthError(null);
     await signOutUser();
+    setUser(null);
+    setIsAdmin(false);
     setBagToast('Бүртгэлээс гарлаа');
     setTimeout(() => setBagToast(null), 2200);
+  };
+
+  const handleSwitchGoogleAccount = async (): Promise<void> => {
+    setAuthError(null);
+    await signOutUser();
+    setUser(null);
+    setIsAdmin(false);
+    await handleSignInGoogle();
   };
 
   const handleSubmitOrder = async (form: CheckoutFormInput): Promise<Order> => {
@@ -573,15 +669,25 @@ export default function App() {
         user={user}
         isAdmin={isAdmin}
         authReady={authReady}
+        adminChecking={adminChecking}
         authError={authError}
         adminOrders={adminOrders}
         products={products}
         storeConfig={storeConfig}
+        storeConfigExistsInDb={storeConfigExistsInDb}
+        previousProjectBackup={
+          previousProjectBackup &&
+          (previousProjectBackup.projectId !== ACTIVE_FIREBASE_PROJECT_ID ||
+            previousProjectBackup.databaseId !== ACTIVE_FIREBASE_DATABASE_ID)
+            ? previousProjectBackup
+            : null
+        }
         adminUsers={adminUsers}
         promoUsage={promoUsage}
         productCosts={productCosts}
         onSignInGoogle={handleSignInGoogle}
-        onSignOut={signOutUser}
+        onSignOut={handleSignOut}
+        onSwitchAccount={handleSwitchGoogleAccount}
         onBackToStore={() => {
           setIsVisualEditMode(false);
           backToStorefront();
@@ -592,7 +698,7 @@ export default function App() {
         onUpsertProduct={handleAdminUpsertProduct}
         onSaveProductCost={handleAdminSaveProductCost}
         onDeleteProduct={deleteProductAdmin}
-        onSeedCatalog={seedCatalogToFirestore}
+        onImportStoreBackup={importStoreBackupAdmin}
         onUpdateStoreConfig={handleAdminUpdateStoreConfig}
         onResetPromoUsage={resetPromoUsageAdmin}
         onAddAdminUser={addAdminUserAdmin}
