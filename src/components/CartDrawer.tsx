@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { AlertCircle, ArrowLeft, Check, Copy, Landmark, Minus, Plus, Tag, Trash2, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, Clock, Copy, Landmark, Minus, Plus, Tag, Trash2, X } from 'lucide-react';
 import type {
   CartItem,
   CheckoutFieldErrors,
@@ -24,6 +24,7 @@ import {
   calculateOrderSummary,
   calculateSubtotal,
   formatCurrency,
+  formatOrderCountdown,
   getSizeStock,
   validateCheckoutForm,
   validatePromoCode,
@@ -66,6 +67,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const [countdownNowMs, setCountdownNowMs] = useState(() => Date.now());
   const [fieldErrors, setFieldErrors] = useState<CheckoutFieldErrors>({});
   const [confirmedMemoIdentity, setConfirmedMemoIdentity] = useState(false);
   const [memoConfirmError, setMemoConfirmError] = useState<string | null>(null);
@@ -115,6 +117,13 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       };
     });
   }, [user, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || step !== 'receipt' || !confirmedOrder?.paymentExpiresAt) return;
+    setCountdownNowMs(Date.now());
+    const id = window.setInterval(() => setCountdownNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isOpen, step, confirmedOrder?.paymentExpiresAt]);
 
   if (!isOpen) return null;
 
@@ -499,6 +508,19 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     </dd>
                   </div>
                 </dl>
+
+                {(storeConfig.orderExpiryMinutes ?? 30) > 0 && (
+                  <div className="mt-3 flex items-center gap-2 rounded border border-[rgba(132,124,250,0.28)] bg-[#060516]/80 px-3 py-2 text-[11px] text-[#C6C0FF]">
+                    <Clock className="h-3.5 w-3.5 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
+                    <span>
+                      Захиалга илгээснээр барааны үлдэгдэл танд{' '}
+                      <strong className="font-mono-data text-[#F2F0FA]">
+                        {storeConfig.orderExpiryMinutes ?? 30} минут
+                      </strong>{' '}
+                      автоматаар хадгалагдана.
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Shipping & Transfer Reference Form */}
@@ -987,6 +1009,34 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   </span>{' '}
                   дугаар болон шилжүүлгийн мэдээллийг шалгаж баталгаажуулна.
                 </p>
+                {confirmedOrder.paymentExpiresAt && (() => {
+                  const countdown = formatOrderCountdown(
+                    confirmedOrder.paymentExpiresAt,
+                    countdownNowMs
+                  );
+                  if (!countdown) return null;
+                  return (
+                    <div
+                      className={`mt-3 flex items-center justify-between gap-2 rounded border px-3 py-2 text-xs ${
+                        countdown.expired
+                          ? 'border-rose-500/35 bg-rose-950/30 text-rose-200'
+                          : 'border-amber-400/35 bg-amber-500/10 text-amber-100'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {countdown.expired
+                            ? 'Нөөц хадгалах хугацаа дууссан'
+                            : 'Барааны нөөц хадгалах үлдсэн хугацаа'}
+                        </span>
+                      </span>
+                      <span className="font-mono-data text-sm font-semibold">
+                        {countdown.label}
+                      </span>
+                    </div>
+                  );
+                })()}
                 <p className="mt-2 rounded border border-[rgba(132,124,250,0.2)] bg-[#050512]/80 px-3 py-2 text-[11px] leading-relaxed text-[#C6C0FF]">
                   Ямар ч утас, компьютер дээр «Захиалга» хэсэгт зөвхөн{' '}
                   <strong className="text-[#F2F0FA]">утасны дугаараа</strong> оруулаад захиалга баталгаажсан эсэхийг шууд шалгах боломжтой.

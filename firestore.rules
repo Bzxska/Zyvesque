@@ -113,7 +113,7 @@ service cloud.firestore {
         'shippingAddress', 'city', 'postalCode', 'items', 'itemsCount',
         'subtotal', 'discountAmount', 'promoCode', 'shippingFee', 'total', 'paymentMethod',
         'bankTransferRef', 'senderBankName', 'senderAccountName',
-        'transferNote', 'status', 'stockDeducted', 'adminNotes', 'verifiedBy', 'createdAt', 'updatedAt'
+        'transferNote', 'status', 'stockDeducted', 'paymentExpiresAt', 'adminNotes', 'verifiedBy', 'createdAt', 'updatedAt'
       ])
       && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 32 && data.orderNumber.matches('^[A-Z0-9\\-]+$')
       && isValidId(data.userId)
@@ -137,6 +137,7 @@ service cloud.firestore {
       && (!('transferNote' in data) || (data.transferNote is string && data.transferNote.size() <= 300))
       && data.status is string && data.status in ['pending_verification', 'verified', 'shipped', 'cancelled']
       && (!('stockDeducted' in data) || data.stockDeducted is bool)
+      && (!('paymentExpiresAt' in data) || (data.paymentExpiresAt is string && data.paymentExpiresAt.size() <= 40))
       && (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 300))
       && (!('verifiedBy' in data) || (data.verifiedBy is string && data.verifiedBy.size() <= 150))
       && data.createdAt is timestamp
@@ -152,7 +153,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'bankName', 'accountHolder', 'accountNumber',
         'transferInstructions', 'currency', 'freeShippingThreshold',
-        'flatShippingFee', 'categories', 'promoCodes', 'sizeCharts', 'siteContent', 'textOffsets', 'textStyles', 'customTexts', 'updatedAt'
+        'flatShippingFee', 'orderExpiryMinutes', 'categories', 'promoCodes', 'sizeCharts', 'siteContent', 'textOffsets', 'textStyles', 'customTexts', 'updatedAt'
       ])
       && data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 100
       && data.accountHolder is string && data.accountHolder.size() >= 2 && data.accountHolder.size() <= 120
@@ -161,6 +162,7 @@ service cloud.firestore {
       && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
       && data.freeShippingThreshold is number && data.freeShippingThreshold >= 0 && data.freeShippingThreshold <= 50000000
       && data.flatShippingFee is number && data.flatShippingFee >= 0 && data.flatShippingFee <= 1000000
+      && (!('orderExpiryMinutes' in data) || (data.orderExpiryMinutes is number && data.orderExpiryMinutes >= 0 && data.orderExpiryMinutes <= 1440))
       && (!('categories' in data) || (
         data.categories is list && data.categories.size() <= 20 && (
           data.categories.size() == 0 || (
@@ -224,7 +226,7 @@ service cloud.firestore {
         'orderNumber', 'status', 'itemsCount', 'itemsSummary', 'total', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'orderNumber', 'status', 'itemsCount', 'itemsSummary', 'total', 'createdAt', 'updatedAt'
+        'orderNumber', 'status', 'itemsCount', 'itemsSummary', 'total', 'paymentExpiresAt', 'createdAt', 'updatedAt'
       ])
       && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 32 && data.orderNumber.matches('^[A-Z0-9\\-]+$')
       && data.status is string && data.status in ['pending_verification', 'verified', 'shipped', 'cancelled']
@@ -232,6 +234,7 @@ service cloud.firestore {
       && data.itemsSummary is list && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 15
       && data.itemsSummary[0] is string && data.itemsSummary[0].size() >= 1 && data.itemsSummary[0].size() <= 140
       && data.total is number && data.total >= 0 && data.total <= 505000000
+      && (!('paymentExpiresAt' in data) || (data.paymentExpiresAt is string && data.paymentExpiresAt.size() <= 40))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -265,7 +268,16 @@ service cloud.firestore {
         && isValidProduct(incoming())
         && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && (
+          isAdmin() ||
+          (
+            existing().active == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'sizeStock', 'updatedAt'])
+            && incoming().stock < existing().stock
+            && incoming().stock >= 0
+            && (existing().stock - incoming().stock) <= 15
+          )
+        );
       allow delete: if isValidId(productId) && isAdmin();
     }
 
@@ -293,7 +305,7 @@ service cloud.firestore {
           (!isVerifiedUser() && incoming().userId == 'guest')
         )
         && incoming().status == 'pending_verification'
-        && (!('stockDeducted' in incoming()) || incoming().stockDeducted == false)
+        && (!('stockDeducted' in incoming()) || incoming().stockDeducted is bool)
         && !('verifiedBy' in incoming())
         && !('adminNotes' in incoming())
         && incoming().createdAt == request.time

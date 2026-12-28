@@ -298,3 +298,73 @@ export async function removeBackgroundFromImage(
   ctx.putImageData(imageData, 0, 0);
   return encodeCanvasToDataUrl(canvas, maxChars, true);
 }
+
+/**
+ * Uploads an image data URL to the Express backend media store (/api/media/upload)
+ * authenticated with the admin's Firebase ID token. Falls back gracefully to the
+ * compressed data URL if the backend media endpoint is unavailable.
+ */
+export async function uploadImageDataUrlToServer(
+  dataUrl: string,
+  idToken: string | null | undefined,
+  prefix = 'prod'
+): Promise<{ url: string; storedOnServer: boolean }> {
+  if (!idToken || !dataUrl.startsWith('data:image/')) {
+    return { url: dataUrl, storedOnServer: false };
+  }
+
+  try {
+    const resp = await fetch('/api/media/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ dataUrl, prefix }),
+    });
+    if (!resp.ok) {
+      return { url: dataUrl, storedOnServer: false };
+    }
+    const json = (await resp.json()) as { ok?: boolean; url?: string };
+    if (json.ok && typeof json.url === 'string' && json.url.startsWith('/api/media/')) {
+      return { url: json.url, storedOnServer: true };
+    }
+    return { url: dataUrl, storedOnServer: false };
+  } catch {
+    return { url: dataUrl, storedOnServer: false };
+  }
+}
+
+export async function uploadProductImageToServer(
+  file: File,
+  idToken: string | null | undefined,
+  options?: { maxDim?: number; maxChars?: number; prefix?: string }
+): Promise<{ url: string; storedOnServer: boolean }> {
+  // When uploading to the Express server we can preserve higher visual quality
+  // (up to ~1280px), while keeping a safe compressed fallback for direct Firestore storage.
+  const serverReadyDataUrl = await compressImageToDataUrl(file, {
+    maxDim: options?.maxDim ?? 1200,
+    maxChars: idToken ? 1_400_000 : (options?.maxChars ?? 135000),
+  });
+
+  if (idToken) {
+    const uploaded = await uploadImageDataUrlToServer(
+      serverReadyDataUrl,
+      idToken,
+      options?.prefix ?? 'prod'
+    );
+    if (uploaded.storedOnServer) {
+      return uploaded;
+    }
+  }
+
+  const firestoreSafeDataUrl =
+    serverReadyDataUrl.length <= (options?.maxChars ?? 135000)
+      ? serverReadyDataUrl
+      : await compressImageToDataUrl(file, {
+          maxDim: Math.min(820, options?.maxDim ?? 820),
+          maxChars: options?.maxChars ?? 135000,
+        });
+  return { url: firestoreSafeDataUrl, storedOnServer: false };
+}
+

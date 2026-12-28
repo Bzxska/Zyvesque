@@ -343,6 +343,10 @@ export function subscribeStoreConfig(
             data.freeShippingThreshold ?? DEFAULT_STORE_CONFIG.freeShippingThreshold
           ),
           flatShippingFee: Number(data.flatShippingFee ?? DEFAULT_STORE_CONFIG.flatShippingFee),
+          orderExpiryMinutes:
+            typeof data.orderExpiryMinutes === 'number' && Number.isFinite(data.orderExpiryMinutes)
+              ? Math.min(1440, Math.max(0, Math.floor(data.orderExpiryMinutes)))
+              : DEFAULT_STORE_CONFIG.orderExpiryMinutes ?? 30,
           categories: parseCategoriesArray(data.categories),
           promoCodes: parsePromoCodesArray(data.promoCodes) ?? [],
           sizeCharts: resolveStoreSizeCharts({
@@ -403,6 +407,10 @@ function mapOrderDoc(id: string, data: Record<string, unknown>): Order {
     transferNote: data.transferNote ? String(data.transferNote) : undefined,
     status: (data.status as OrderStatus) ?? 'pending_verification',
     stockDeducted: Boolean(data.stockDeducted ?? false),
+    paymentExpiresAt:
+      typeof data.paymentExpiresAt === 'string' && data.paymentExpiresAt.trim()
+        ? data.paymentExpiresAt.trim().slice(0, 40)
+        : undefined,
     adminNotes: data.adminNotes ? String(data.adminNotes) : undefined,
     verifiedBy: data.verifiedBy ? String(data.verifiedBy) : undefined,
     createdAtMs: toMillis(data.createdAt),
@@ -457,6 +465,70 @@ export function subscribeUserOrders(
   );
 }
 
+interface ServerCheckoutValidationResponse {
+  ok: boolean;
+  error?: string;
+  code?: string;
+  serverNowMs?: number;
+  items?: Array<{
+    productId: string;
+    sku: string;
+    name: string;
+    category: string;
+    size: string;
+    unitPrice: number;
+    quantity: number;
+  }>;
+  itemsCount?: number;
+  subtotal?: number;
+  discountAmount?: number;
+  appliedPromoCode?: string;
+  promoError?: string;
+  shippingFee?: number;
+  total?: number;
+  orderExpiryMinutes?: number;
+  paymentExpiresAt?: string;
+}
+
+async function requestServerCheckoutValidation(
+  cart: CartItem[],
+  promoCode?: string
+): Promise<ServerCheckoutValidationResponse | null> {
+  try {
+    const resp = await fetch('/api/checkout/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: cart.map((item) => ({
+          productId: item.productId,
+          size: item.size,
+          quantity: item.quantity,
+        })),
+        promoCode: promoCode?.trim() || undefined,
+      }),
+    });
+    const contentType = resp.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return null;
+    }
+    const data = (await resp.json()) as ServerCheckoutValidationResponse;
+    if (!resp.ok) {
+      // Throw real business validation errors (400/409: out of stock, inactive, unreleased).
+      if (resp.status >= 400 && resp.status < 500 && data?.error) {
+        throw new Error(data.error);
+      }
+      return null;
+    }
+    return data.ok ? data : null;
+  } catch (err) {
+    // Re-throw explicit validation rejections; only fall back on network/404 static host errors.
+    if (err instanceof Error && !err.message.toLowerCase().includes('fetch')) {
+      throw err;
+    }
+    return null;
+  }
+}
+
 export async function createBankTransferOrder(params: {
   user: User | null;
   cart: CartItem[];
@@ -465,33 +537,90 @@ export async function createBankTransferOrder(params: {
 }): Promise<Order> {
   const { user, cart, form, config } = params;
   const actorUid = user && user.emailVerified ? user.uid : 'guest';
-  const now = Date.now();
+  const boundedCart = cart.slice(0, BLUEPRINT_LIMITS.maxLineItems);
+
+  // Step 1: Authoritative server-side price, stock, release, and promo validation
+  const serverQuote = await requestServerCheckoutValidation(boundedCart, form.promoCode);
+  const now = serverQuote?.serverNowMs ?? Date.now();
   const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
   const orderNumber = generateOrderNumber(now, suffix);
   const orderId = `ord_${now}_${suffix.toLowerCase()}`;
   const path = `orders/${orderId}`;
 
-  const boundedCart = cart.slice(0, BLUEPRINT_LIMITS.maxLineItems);
-  let promoUsageCounts: Record<string, number> | undefined;
-  const rawPromoCode = form.promoCode?.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-  if (rawPromoCode) {
-    const usedCount = await getPromoUsageCount(rawPromoCode);
-    promoUsageCounts = { [rawPromoCode]: usedCount };
-  }
-  const totals = calculateOrderSummary(boundedCart, config, form.promoCode, {
-    nowMs: now,
-    usageCounts: promoUsageCounts,
-  });
+  let itemsPayload: Array<{
+    productId: string;
+    sku: string;
+    name: string;
+    category: string;
+    size: string;
+    unitPrice: number;
+    quantity: number;
+  }>;
+  let totals: {
+    itemsCount: number;
+    subtotal: number;
+    discountAmount: number;
+    appliedPromoCode?: string;
+    shippingFee: number;
+    total: number;
+  };
+  let paymentExpiresAt: string | undefined;
 
-  const itemsPayload = boundedCart.map((item) => ({
-    productId: item.productId,
-    sku: item.sku,
-    name: truncateForBlueprint(item.name, 120),
-    category: item.category,
-    size: truncateForBlueprint(item.size, 16),
-    unitPrice: item.unitPrice,
-    quantity: item.quantity,
-  }));
+  if (serverQuote && Array.isArray(serverQuote.items) && serverQuote.items.length > 0) {
+    itemsPayload = serverQuote.items.map((item) => ({
+      productId: item.productId,
+      sku: truncateForBlueprint(item.sku, 40),
+      name: truncateForBlueprint(item.name, 120),
+      category: item.category,
+      size: truncateForBlueprint(item.size, 16),
+      unitPrice: item.unitPrice,
+      quantity: item.quantity,
+    }));
+    totals = {
+      itemsCount: Number(serverQuote.itemsCount ?? itemsPayload.reduce((s, i) => s + i.quantity, 0)),
+      subtotal: Number(serverQuote.subtotal ?? 0),
+      discountAmount: Number(serverQuote.discountAmount ?? 0),
+      appliedPromoCode: serverQuote.appliedPromoCode,
+      shippingFee: Number(serverQuote.shippingFee ?? 0),
+      total: Number(serverQuote.total ?? 0),
+    };
+    paymentExpiresAt = serverQuote.paymentExpiresAt;
+  } else {
+    let promoUsageCounts: Record<string, number> | undefined;
+    const rawPromoCode = form.promoCode?.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (rawPromoCode) {
+      const usedCount = await getPromoUsageCount(rawPromoCode);
+      promoUsageCounts = { [rawPromoCode]: usedCount };
+    }
+    const localTotals = calculateOrderSummary(boundedCart, config, form.promoCode, {
+      nowMs: now,
+      usageCounts: promoUsageCounts,
+    });
+    itemsPayload = boundedCart.map((item) => ({
+      productId: item.productId,
+      sku: item.sku,
+      name: truncateForBlueprint(item.name, 120),
+      category: item.category,
+      size: truncateForBlueprint(item.size, 16),
+      unitPrice: item.unitPrice,
+      quantity: item.quantity,
+    }));
+    totals = {
+      itemsCount: localTotals.itemsCount,
+      subtotal: localTotals.subtotal,
+      discountAmount: localTotals.discountAmount,
+      appliedPromoCode: localTotals.appliedPromoCode,
+      shippingFee: localTotals.shippingFee,
+      total: localTotals.total,
+    };
+    const expiryMinutes =
+      typeof config.orderExpiryMinutes === 'number' && Number.isFinite(config.orderExpiryMinutes)
+        ? Math.min(1440, Math.max(0, Math.floor(config.orderExpiryMinutes)))
+        : 30;
+    if (expiryMinutes > 0) {
+      paymentExpiresAt = new Date(now + expiryMinutes * 60_000).toISOString();
+    }
+  }
 
   const trimmedNote = truncateForBlueprint(form.transferNote, BLUEPRINT_LIMITS.transferNoteMax);
 
@@ -517,10 +646,14 @@ export async function createBankTransferOrder(params: {
     senderBankName: truncateForBlueprint(form.senderBankName, BLUEPRINT_LIMITS.senderBankNameMax),
     senderAccountName: truncateForBlueprint(form.senderAccountName, BLUEPRINT_LIMITS.senderAccountNameMax),
     status: 'pending_verification',
-    stockDeducted: false,
+    stockDeducted: true,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+
+  if (paymentExpiresAt) {
+    firestorePayload.paymentExpiresAt = truncateForBlueprint(paymentExpiresAt, 40);
+  }
 
   if (totals.appliedPromoCode && totals.discountAmount > 0) {
     firestorePayload.promoCode = truncateForBlueprint(totals.appliedPromoCode, 32);
@@ -531,9 +664,114 @@ export async function createBankTransferOrder(params: {
     firestorePayload.transferNote = trimmedNote;
   }
 
+  // Step 2: Atomic Firestore transaction — verify live per-size stock, reserve inventory, and create order
+  const orderRef = doc(db, 'orders', orderId);
+  const grouped = new Map<string, Array<{ size: string; qty: number; name: string }>>();
+  for (const item of itemsPayload) {
+    const list = grouped.get(item.productId) ?? [];
+    list.push({ size: item.size, qty: item.quantity, name: item.name });
+    grouped.set(item.productId, list);
+  }
+  const uniqueProductIds = Array.from(grouped.keys());
+
   try {
-    await setDoc(doc(db, 'orders', orderId), firestorePayload);
+    await runTransaction(db, async (transaction) => {
+      const productSnaps = await Promise.all(
+        uniqueProductIds.map((pid) => transaction.get(doc(db, 'products', pid)))
+      );
+
+      const pendingProductUpdates: Array<{
+        ref: ReturnType<typeof doc>;
+        data: Record<string, unknown>;
+      }> = [];
+
+      for (let i = 0; i < uniqueProductIds.length; i++) {
+        const pid = uniqueProductIds[i];
+        const pSnap = productSnaps[i];
+        const lines = grouped.get(pid) ?? [];
+        const fallbackName = lines[0]?.name ?? 'Бараа';
+
+        if (!pSnap.exists()) {
+          throw new Error(`«${fallbackName}» каталогоос олдсонгүй.`);
+        }
+        const pData = pSnap.data();
+        const productName = String(pData.name ?? fallbackName);
+        if (!pData.active) {
+          throw new Error(`«${productName}» одоогоор идэвхгүй байна.`);
+        }
+        const releaseAtStr = typeof pData.releaseAt === 'string' ? pData.releaseAt.trim() : '';
+        if (releaseAtStr && Number.isFinite(Date.parse(releaseAtStr)) && Date.parse(releaseAtStr) > now) {
+          throw new Error(`«${productName}» хараахан нээгдээгүй байна.`);
+        }
+
+        const rawSizeStock = parseSizeStockMap(pData.sizeStock);
+        const totalRequestedForProduct = lines.reduce((sum, l) => sum + l.qty, 0);
+
+        if (rawSizeStock && Object.keys(rawSizeStock).length > 0) {
+          const nextSizeStock: Record<string, number> = { ...rawSizeStock };
+          for (const { size, qty } of lines) {
+            const matchedKey =
+              Object.keys(nextSizeStock).find(
+                (k) => k.trim().toUpperCase() === size.trim().toUpperCase()
+              ) ?? size;
+            const currentAvail = nextSizeStock[matchedKey] ?? 0;
+            if (currentAvail < qty) {
+              throw new Error(
+                currentAvail <= 0
+                  ? `«${productName}» (${size}) хэмжээний үлдэгдэл дууссан байна.`
+                  : `«${productName}» (${size}) хэмжээнээс ердөө ${currentAvail} ширхэг үлдсэн байна.`
+              );
+            }
+            nextSizeStock[matchedKey] = currentAvail - qty;
+          }
+          const nextTotal = Math.max(
+            0,
+            Object.values(nextSizeStock).reduce((sum, n) => sum + Math.max(0, n), 0)
+          );
+          pendingProductUpdates.push({
+            ref: pSnap.ref,
+            data: {
+              sizeStock: nextSizeStock,
+              stock: nextTotal,
+              updatedAt: serverTimestamp(),
+            },
+          });
+        } else {
+          const currentStock = Math.max(0, Math.floor(Number(pData.stock ?? 0)));
+          if (currentStock < totalRequestedForProduct) {
+            throw new Error(
+              currentStock <= 0
+                ? `«${productName}» барааны үлдэгдэл дууссан байна.`
+                : `«${productName}» бараанаас ердөө ${currentStock} ширхэг үлдсэн байна.`
+            );
+          }
+          pendingProductUpdates.push({
+            ref: pSnap.ref,
+            data: {
+              stock: currentStock - totalRequestedForProduct,
+              updatedAt: serverTimestamp(),
+            },
+          });
+        }
+      }
+
+      for (const upd of pendingProductUpdates) {
+        transaction.update(upd.ref, upd.data);
+      }
+      transaction.set(orderRef, firestorePayload);
+    });
   } catch (error) {
+    // Surface user-facing stock/release errors cleanly without wrapping in JSON telemetry
+    if (
+      error instanceof Error &&
+      (error.message.includes('үлдэгдэл') ||
+        error.message.includes('үлдсэн') ||
+        error.message.includes('идэвхгүй') ||
+        error.message.includes('нээгдээгүй') ||
+        error.message.includes('олдсонгүй'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 
@@ -544,6 +782,7 @@ export async function createBankTransferOrder(params: {
     items: itemsPayload,
     itemsCount: totals.itemsCount,
     total: totals.total,
+    paymentExpiresAt,
     mode: 'create',
   });
 
@@ -578,7 +817,8 @@ export async function createBankTransferOrder(params: {
     senderAccountName: String(firestorePayload.senderAccountName),
     transferNote: trimmedNote || undefined,
     status: 'pending_verification',
-    stockDeducted: false,
+    stockDeducted: true,
+    ...(paymentExpiresAt ? { paymentExpiresAt } : {}),
     createdAtMs: now,
     updatedAtMs: now,
   };
@@ -613,8 +853,8 @@ export async function updateOrderStatusAdmin(params: {
 
       const orderData = orderSnap.data();
       const wasDeducted = Boolean(orderData.stockDeducted ?? false);
-      const nextShouldBeDeducted =
-        params.status === 'verified' || params.status === 'shipped';
+      // Pending, verified, and shipped orders hold stock; only cancelled orders release it.
+      const nextShouldBeDeducted = params.status !== 'cancelled';
 
       const sign = !wasDeducted && nextShouldBeDeducted ? -1 : wasDeducted && !nextShouldBeDeducted ? 1 : 0;
       const stockAction: 'deducted' | 'restored' | 'none' =
@@ -729,6 +969,10 @@ export async function updateOrderStatusAdmin(params: {
           items: mappedItems,
           itemsCount: Number(orderData.itemsCount ?? mappedItems.length ?? 1),
           total: Number(orderData.total ?? 0),
+          paymentExpiresAt:
+            typeof orderData.paymentExpiresAt === 'string' && orderData.paymentExpiresAt.trim()
+              ? orderData.paymentExpiresAt.trim().slice(0, 40)
+              : undefined,
         },
       };
     });
@@ -745,6 +989,149 @@ export async function updateOrderStatusAdmin(params: {
   return { stockAction: txResult.stockAction };
 }
 
+export async function expireOverdueOrdersAdmin(
+  orders: Order[],
+  nowMs: number = Date.now()
+): Promise<number> {
+  const overdue = orders.filter((order) => {
+    if (order.status !== 'pending_verification' || order.isDemo) return false;
+    if (!order.paymentExpiresAt) return false;
+    const expMs = Date.parse(order.paymentExpiresAt);
+    return Number.isFinite(expMs) && expMs <= nowMs;
+  });
+
+  let expiredCount = 0;
+
+  for (const order of overdue) {
+    const orderRef = doc(db, 'orders', order.id);
+    try {
+      const txResult = await runTransaction(db, async (transaction) => {
+        const orderSnap = await transaction.get(orderRef);
+        if (!orderSnap.exists()) return null;
+        const orderData = orderSnap.data();
+        if (orderData.status !== 'pending_verification') return null;
+
+        const expRaw = typeof orderData.paymentExpiresAt === 'string' ? orderData.paymentExpiresAt.trim() : '';
+        const expMs = expRaw ? Date.parse(expRaw) : NaN;
+        if (!Number.isFinite(expMs) || expMs > nowMs) return null;
+
+        const wasDeducted = Boolean(orderData.stockDeducted ?? false);
+        const productUpdates: Array<{
+          ref: ReturnType<typeof doc>;
+          data: Record<string, unknown>;
+        }> = [];
+
+        if (wasDeducted && Array.isArray(orderData.items)) {
+          const grouped = new Map<string, Array<{ size: string; qty: number }>>();
+          for (const rawItem of orderData.items) {
+            if (!rawItem || typeof rawItem !== 'object') continue;
+            const rec = rawItem as Record<string, unknown>;
+            const pid = String(rec.productId ?? '').trim();
+            const size = String(rec.size ?? '').trim();
+            const qty = Math.max(0, Math.floor(Number(rec.quantity) || 0));
+            if (!pid || qty <= 0) continue;
+            const list = grouped.get(pid) ?? [];
+            list.push({ size, qty });
+            grouped.set(pid, list);
+          }
+
+          const uniqueProductIds = Array.from(grouped.keys());
+          const productSnaps = await Promise.all(
+            uniqueProductIds.map((pid) => transaction.get(doc(db, 'products', pid)))
+          );
+
+          for (let i = 0; i < uniqueProductIds.length; i++) {
+            const pid = uniqueProductIds[i];
+            const pSnap = productSnaps[i];
+            if (!pSnap.exists()) continue;
+            const pData = pSnap.data();
+            const adjustments = grouped.get(pid) ?? [];
+            const rawSizeStock = parseSizeStockMap(pData.sizeStock);
+
+            if (rawSizeStock && Object.keys(rawSizeStock).length > 0) {
+              const nextSizeStock: Record<string, number> = { ...rawSizeStock };
+              for (const { size, qty } of adjustments) {
+                const matchedKey =
+                  Object.keys(nextSizeStock).find(
+                    (k) => k.trim().toUpperCase() === size.toUpperCase()
+                  ) ?? (size || 'OS');
+                nextSizeStock[matchedKey] = Math.min(100000, (nextSizeStock[matchedKey] ?? 0) + qty);
+              }
+              const nextTotal = Math.min(
+                100000,
+                Object.values(nextSizeStock).reduce((sum, n) => sum + Math.max(0, n), 0)
+              );
+              productUpdates.push({
+                ref: pSnap.ref,
+                data: {
+                  sizeStock: nextSizeStock,
+                  stock: nextTotal,
+                  updatedAt: serverTimestamp(),
+                },
+              });
+            } else {
+              const totalQty = adjustments.reduce((sum, a) => sum + a.qty, 0);
+              const currentStock = Math.max(0, Math.floor(Number(pData.stock ?? 0)));
+              productUpdates.push({
+                ref: pSnap.ref,
+                data: {
+                  stock: Math.min(100000, currentStock + totalQty),
+                  updatedAt: serverTimestamp(),
+                },
+              });
+            }
+          }
+        }
+
+        for (const upd of productUpdates) {
+          transaction.update(upd.ref, upd.data);
+        }
+
+        transaction.update(orderRef, {
+          status: 'cancelled',
+          stockDeducted: false,
+          verifiedBy: 'auto-expiry',
+          adminNotes: 'Төлбөрийн хугацаа дууссан тул автоматаар цуцалж, нөөцийг буцаалаа.',
+          updatedAt: serverTimestamp(),
+        });
+
+        const rawItems = Array.isArray(orderData.items) ? orderData.items : [];
+        return {
+          orderNumber: String(orderData.orderNumber ?? ''),
+          customerPhone: String(orderData.customerPhone ?? ''),
+          items: rawItems.map((item) => {
+            const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+            return {
+              name: String(rec.name ?? 'Бараа'),
+              size: String(rec.size ?? 'OS'),
+              quantity: Math.max(1, Math.floor(Number(rec.quantity) || 1)),
+            };
+          }),
+          itemsCount: Number(orderData.itemsCount ?? rawItems.length ?? 1),
+          total: Number(orderData.total ?? 0),
+          paymentExpiresAt: expRaw || undefined,
+        };
+      });
+
+      if (txResult) {
+        await syncOrderStatusLookup({
+          ...txResult,
+          status: 'cancelled',
+          mode: 'upsert',
+        });
+        expiredCount += 1;
+      }
+    } catch (err) {
+      console.warn(
+        `Auto-expiry skipped for ${order.orderNumber}:`,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+
+  return expiredCount;
+}
+
 async function syncOrderStatusLookup(params: {
   orderNumber: string;
   customerPhone: string;
@@ -752,6 +1139,7 @@ async function syncOrderStatusLookup(params: {
   items: Array<{ name: string; size: string; quantity: number }>;
   itemsCount: number;
   total: number;
+  paymentExpiresAt?: string;
   mode: 'create' | 'upsert';
 }): Promise<void> {
   const cleanOrderNumber = truncateForBlueprint(
@@ -768,24 +1156,31 @@ async function syncOrderStatusLookup(params: {
   const itemsSummary = buildOrderItemsSummary(params.items);
   const itemsCount = Math.min(100, Math.max(1, Math.floor(Number(params.itemsCount) || 1)));
   const total = Math.min(505000000, Math.max(0, Number(params.total) || 0));
+  const cleanExpiresAt = params.paymentExpiresAt?.trim()
+    ? truncateForBlueprint(params.paymentExpiresAt.trim(), 40)
+    : undefined;
 
   const upsertPublicDoc = async (ref: ReturnType<typeof doc>, label: string) => {
     try {
       if (params.mode === 'upsert') {
         const existing = await getDoc(ref);
         if (existing.exists()) {
-          await updateDoc(ref, {
+          const updateData: Record<string, unknown> = {
             status: params.status,
             itemsCount,
             itemsSummary,
             total,
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (cleanExpiresAt) {
+            updateData.paymentExpiresAt = cleanExpiresAt;
+          }
+          await updateDoc(ref, updateData);
           return;
         }
       }
 
-      await setDoc(ref, {
+      const createData: Record<string, unknown> = {
         orderNumber: cleanOrderNumber,
         status: params.status,
         itemsCount,
@@ -793,7 +1188,11 @@ async function syncOrderStatusLookup(params: {
         total,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (cleanExpiresAt) {
+        createData.paymentExpiresAt = cleanExpiresAt;
+      }
+      await setDoc(ref, createData);
     } catch (error) {
       console.warn(
         `${label} sync skipped:`,
@@ -841,6 +1240,10 @@ function mapPublicOrderStatusDoc(id: string, data: Record<string, unknown>): Pub
     itemsCount: Number(data.itemsCount ?? rawSummary.length ?? 1),
     itemsSummary: rawSummary,
     total: Number(data.total ?? 0),
+    paymentExpiresAt:
+      typeof data.paymentExpiresAt === 'string' && data.paymentExpiresAt.trim()
+        ? data.paymentExpiresAt.trim().slice(0, 40)
+        : undefined,
     createdAtMs: toMillis(data.createdAt),
     updatedAtMs: toMillis(data.updatedAt),
   };
@@ -1232,6 +1635,10 @@ export async function updateStoreConfigAdmin(config: StoreConfig): Promise<void>
     currency: truncateForBlueprint(config.currency, 8),
     freeShippingThreshold: Math.max(0, Number(config.freeShippingThreshold)),
     flatShippingFee: Math.max(0, Number(config.flatShippingFee)),
+    orderExpiryMinutes:
+      typeof config.orderExpiryMinutes === 'number' && Number.isFinite(config.orderExpiryMinutes)
+        ? Math.min(1440, Math.max(0, Math.floor(config.orderExpiryMinutes)))
+        : 30,
     updatedAt: serverTimestamp(),
   };
 

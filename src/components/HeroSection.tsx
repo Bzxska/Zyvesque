@@ -149,22 +149,23 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 </>
               )}
               {hasVisibleText(siteContent.heroTitleHighlight) && (
-                <>
-                  <EditableText field="heroTitleHighlight" className="chrome-text uppercase tracking-[0.04em]" />{' '}
-                </>
+                <EditableText
+                  field="heroTitleHighlight"
+                  className="chrome-text uppercase tracking-[0.04em]"
+                />
               )}
               <EditableText
                 field="heroTitleScript"
-                className="font-display italic font-semibold text-[#EFE0F7]"
+                className="mt-1 block font-display italic font-semibold text-[#EFE0F7]"
               />
             </h1>
           )}
 
-          {/* Centered Mongolian Craftsmanship & First Drop Manifesto */}
+          {/* Centered Single Editorial Quote */}
           <EditableText
             as="p"
             field="heroSubtitle"
-            className="enter-fade enter-stagger-2 mx-auto mt-2.5 sm:mt-3 max-w-2xl text-center text-base leading-relaxed text-[#B4B4D8] sm:text-lg"
+            className="enter-fade enter-stagger-2 font-display italic mx-auto mt-3 sm:mt-4 max-w-2xl text-center text-lg leading-relaxed tracking-[0.01em] text-[#C8C5E8] sm:text-xl"
           />
 
           {/* Centered Primary Action Button */}
@@ -203,11 +204,11 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             >
               <div className="flex flex-col items-center justify-between gap-3 text-center sm:flex-row sm:text-left">
                 {hasVisibleText(siteContent.heroRightTag) && (
-                  <div className="flex items-center gap-3">
+                  <div className="flex shrink-0 items-center gap-3">
                     <ChromeChainStarMotif className="h-7 w-7 shrink-0" />
                     <EditableText
                       field="heroRightTag"
-                      className="font-pixel rounded border border-[rgba(169,160,255,0.35)] bg-[#5848F2]/20 px-2.5 py-1 text-[10px] tracking-[0.14em] text-[#EFE0F7]"
+                      className="font-pixel whitespace-nowrap rounded border border-[rgba(169,160,255,0.35)] bg-[#5848F2]/20 px-2.5 py-1 text-[10px] tracking-[0.14em] text-[#EFE0F7]"
                     />
                   </div>
                 )}
@@ -215,10 +216,9 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   <p className="text-xs leading-relaxed text-[#E2E0F5] sm:text-sm">
                     <EditableText field="heroRightNote" />
                     {!siteContent.heroRightNote.includes('Орон нутаг') && (
-                      <>
-                        {' '}
-                        <span className="font-medium text-[#C6C0FF]">· Орон нутагруу хүргэнэ.</span>
-                      </>
+                      <span className="mt-1 block font-medium text-[#C6C0FF] sm:mt-0 sm:inline">
+                        <span className="hidden sm:inline"> · </span>Орон нутагруу хүргэнэ.
+                      </span>
                     )}
                   </p>
                 )}

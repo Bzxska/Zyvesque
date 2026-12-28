@@ -109,6 +109,7 @@ export interface Order {
   transferNote?: string;
   status: OrderStatus;
   stockDeducted?: boolean;
+  paymentExpiresAt?: string;
   adminNotes?: string;
   verifiedBy?: string;
   createdAtMs: number;
@@ -123,6 +124,7 @@ export interface PublicOrderStatus {
   itemsCount: number;
   itemsSummary: string[];
   total: number;
+  paymentExpiresAt?: string;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -350,6 +352,7 @@ export interface StoreConfig {
   currency: string;
   freeShippingThreshold: number;
   flatShippingFee: number;
+  orderExpiryMinutes?: number;
   categories?: StoreCategory[];
   promoCodes?: PromoCode[];
   sizeCharts?: StoreSizeCharts;

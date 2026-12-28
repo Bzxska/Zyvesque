@@ -34,6 +34,7 @@ import {
   deleteOrderAdmin,
   deleteProductAdmin,
   deleteProductCostAdmin,
+  expireOverdueOrdersAdmin,
   importStoreBackupAdmin,
   removeAdminUserAdmin,
   resetPromoUsageAdmin,
@@ -75,6 +76,7 @@ import {
   getNextProductReleaseMs,
   getSizeStock,
   hasVisibleText,
+  isOrderPaymentExpired,
   isProductReleased,
   loadCachedStoreConfig,
   loadLastStoreBackup,
@@ -352,6 +354,40 @@ export default function App() {
       unsubCosts();
     };
   }, [authReady, user, isAdmin]);
+
+  // Automatic background sweep: cancel expired unpaid orders & restore reserved stock
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin || adminOrders.length === 0) return;
+    let active = true;
+    let running = false;
+
+    const runSweep = async () => {
+      if (!active || running) return;
+      const now = Date.now();
+      const hasOverdue = adminOrders.some((order) => isOrderPaymentExpired(order, now));
+      if (!hasOverdue) return;
+      running = true;
+      try {
+        const count = await expireOverdueOrdersAdmin(adminOrders, now);
+        if (active && count > 0) {
+          setBagToast(`Хугацаа дууссан ${count} захиалгыг автоматаар цуцалж, нөөцийг буцаалаа`);
+          setTimeout(() => setBagToast(null), 3500);
+        }
+      } finally {
+        running = false;
+      }
+    };
+
+    void runSweep();
+    const intervalId = window.setInterval(() => {
+      void runSweep();
+    }, 30_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [authReady, user, isAdmin, adminOrders]);
 
   const openCollectionPage = () => {
     if (window.location.pathname !== '/collection') {

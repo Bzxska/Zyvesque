@@ -246,6 +246,12 @@
           "type": "boolean",
           "description": "Whether product inventory has been atomically deducted for this order."
         },
+        "paymentExpiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Optional ISO-8601 deadline by which bank transfer verification must be received before unpaid stock reservation expires."
+        },
         "adminNotes": {
           "type": "string",
           "maxLength": 300,
@@ -332,6 +338,10 @@
         "flatShippingFee": {
           "type": "number",
           "description": "Standard shipping fee below threshold."
+        },
+        "orderExpiryMinutes": {
+          "type": "number",
+          "description": "Minutes before an unverified bank transfer order automatically expires and releases reserved stock (0 disables auto-expiry)."
         },
         "categories": {
           "type": "array",
@@ -431,6 +441,12 @@
           "type": "number",
           "description": "Total order amount in MNT."
         },
+        "paymentExpiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Optional ISO-8601 reservation expiration timestamp for pending orders."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -490,7 +506,7 @@
   "firestore": {
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Publicly browsable streetwear catalog; admin-only writes."
+      "description": "Publicly browsable streetwear catalog; admin-only full writes plus bounded atomic stock reservation during checkout."
     },
     "/productCosts/{productId}": {
       "schema": { "$ref": "#/entities/ProductCost" },

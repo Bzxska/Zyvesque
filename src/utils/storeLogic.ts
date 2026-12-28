@@ -2685,6 +2685,37 @@ export function computeProfitMetrics(
   };
 }
 
+export function isOrderPaymentExpired(
+  order: { status: OrderStatus; paymentExpiresAt?: string },
+  nowMs: number = Date.now()
+): boolean {
+  if (order.status !== 'pending_verification') return false;
+  const raw = String(order.paymentExpiresAt ?? '').trim();
+  if (!raw) return false;
+  const expiresMs = Date.parse(raw);
+  if (!Number.isFinite(expiresMs)) return false;
+  return expiresMs <= nowMs;
+}
 
-
-
+export function formatOrderCountdown(
+  expiresAtIso?: string,
+  nowMs: number = Date.now()
+): { expired: boolean; remainingMs: number; label: string } | null {
+  const raw = String(expiresAtIso ?? '').trim();
+  if (!raw) return null;
+  const expiresMs = Date.parse(raw);
+  if (!Number.isFinite(expiresMs)) return null;
+  const remainingMs = Math.max(0, expiresMs - nowMs);
+  if (remainingMs <= 0) {
+    return { expired: true, remainingMs: 0, label: '00:00' };
+  }
+  const totalSec = Math.ceil(remainingMs / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const label =
+    hours > 0
+      ? `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+      : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  return { expired: false, remainingMs, label };
+}

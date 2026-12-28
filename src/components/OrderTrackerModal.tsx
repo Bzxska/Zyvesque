@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -15,6 +15,7 @@ import { lookupOrdersByPhonePublic } from '../services/firestoreService';
 import {
   buildOrderItemsSummary,
   formatCurrency,
+  formatOrderCountdown,
   getOrderStatusLabel,
   matchesOrderPhone,
   normalizeLookupPhoneDigits,
@@ -70,6 +71,14 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupResults, setLookupResults] = useState<PublicOrderStatus[]>([]);
   const [lookupFeedback, setLookupFeedback] = useState<string | null>(null);
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setClockNowMs(Date.now());
+    const id = window.setInterval(() => setClockNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -109,6 +118,7 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
               itemsCount: o.itemsCount,
               itemsSummary: buildOrderItemsSummary(o.items),
               total: o.total,
+              paymentExpiresAt: o.paymentExpiresAt,
               createdAtMs: o.createdAtMs,
               updatedAtMs: o.updatedAtMs,
             });
@@ -303,6 +313,32 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
 
                     {renderStatusSteps(record.status)}
 
+                    {record.status === 'pending_verification' &&
+                      record.paymentExpiresAt &&
+                      (() => {
+                        const cd = formatOrderCountdown(record.paymentExpiresAt, clockNowMs);
+                        if (!cd) return null;
+                        return (
+                          <div
+                            className={`mt-2.5 flex items-center justify-between gap-2 rounded border px-3 py-1.5 text-[11px] ${
+                              cd.expired
+                                ? 'border-rose-500/35 bg-rose-950/30 text-rose-200'
+                                : 'border-amber-400/30 bg-amber-500/10 text-amber-200'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span>
+                                {cd.expired
+                                  ? 'Төлбөрийн хугацаа дууссан'
+                                  : 'Нөөц хадгалах хугацаа'}
+                              </span>
+                            </span>
+                            <span className="font-mono-data font-semibold">{cd.label}</span>
+                          </div>
+                        );
+                      })()}
+
                     {record.itemsSummary.length > 0 && (
                       <ul className="mt-3 space-y-1 border-t border-[rgba(132,124,250,0.14)] pt-2.5 text-xs text-[#C6C0FF]">
                         {record.itemsSummary.map((line, i) => (
@@ -419,6 +455,31 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
                         </span>
                       </div>
                     </div>
+                    {order.status === 'pending_verification' &&
+                      order.paymentExpiresAt &&
+                      (() => {
+                        const cd = formatOrderCountdown(order.paymentExpiresAt, clockNowMs);
+                        if (!cd) return null;
+                        return (
+                          <div
+                            className={`mt-2.5 flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[11px] ${
+                              cd.expired
+                                ? 'border-rose-500/35 bg-rose-950/30 text-rose-200'
+                                : 'border-amber-400/30 bg-amber-500/10 text-amber-200'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>
+                                {cd.expired
+                                  ? 'Төлбөрийн хугацаа дууссан'
+                                  : 'Нөөц хадгалах үлдсэн хугацаа'}
+                              </span>
+                            </span>
+                            <span className="font-mono-data font-semibold">{cd.label}</span>
+                          </div>
+                        );
+                      })()}
                     {order.adminNotes && (
                       <p className="mt-2 border-t border-[rgba(132,124,250,0.12)] pt-2 text-xs text-[#A9A0FF]">
                         Админы тэмдэглэл: {order.adminNotes}

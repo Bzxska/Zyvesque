@@ -67,7 +67,11 @@ import type {
   StoreConfig,
   StoreSizeCharts,
 } from '../types/store';
-import { compressImageToDataUrl, removeBackgroundFromImage } from '../utils/imageUpload';
+import {
+  removeBackgroundFromImage,
+  uploadImageDataUrlToServer,
+  uploadProductImageToServer,
+} from '../utils/imageUpload';
 import {
   type DateRangePreset,
   type DeletedTextSnapshot,
@@ -88,6 +92,7 @@ import {
   datetimeLocalInputToIso,
   filterOrders,
   formatCurrency,
+  formatOrderCountdown,
   generateCategoryId,
   getCategoryLabel,
   getOrderStatusLabel,
@@ -368,6 +373,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Bank & Promo Settings Form state
   const [bankForm, setBankForm] = useState<StoreConfig>(storeConfig);
+  const [expiryClockMs, setExpiryClockMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (activeTab !== 'transfers') return;
+    const hasPendingExpiry = adminOrders.some(
+      (o) => o.status === 'pending_verification' && Boolean(o.paymentExpiresAt)
+    );
+    if (!hasPendingExpiry) return;
+    setExpiryClockMs(Date.now());
+    const id = window.setInterval(() => setExpiryClockMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activeTab, adminOrders]);
   const [newPromoCode, setNewPromoCode] = useState('');
   const [newPromoType, setNewPromoType] = useState<'percent' | 'fixed'>('percent');
   const [newPromoValue, setNewPromoValue] = useState('10');
@@ -840,10 +857,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setUploadingPhoto(true);
     setErrorMsg(null);
     try {
-      const dataUrl = await compressImageToDataUrl(file, { maxDim: 820, maxChars: 135000 });
+      const idToken = user ? await user.getIdToken().catch(() => null) : null;
+      const uploaded = await uploadProductImageToServer(file, idToken, {
+        maxDim: 1200,
+        maxChars: 135000,
+        prefix: productDraft.sku || 'prod',
+      });
       setPrevPrimaryImageUrl(null);
-      setProductDraft((d) => ({ ...d, imageUrl: dataUrl }));
-      showToast('Үндсэн зураг оновчлогдож орлоо. Хадгалах товчийг дарж баталгаажуулна уу.');
+      setProductDraft((d) => ({ ...d, imageUrl: uploaded.url }));
+      showToast(
+        uploaded.storedOnServer
+          ? 'Үндсэн зураг серверт амжилттай байршлаа. Хадгалах товчийг дарж баталгаажуулна уу.'
+          : 'Үндсэн зураг оновчлогдож орлоо. Хадгалах товчийг дарж баталгаажуулна уу.'
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Зураг ачаалахад алдаа гарлаа.');
     } finally {
@@ -857,9 +883,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setErrorMsg(null);
     try {
       const before = productDraft.imageUrl;
-      const cutout = await removeBackgroundFromImage(before, { maxDim: 820, maxChars: 135000 });
+      const cutout = await removeBackgroundFromImage(before, { maxDim: 920, maxChars: 160000 });
+      const idToken = user ? await user.getIdToken().catch(() => null) : null;
+      const uploaded = await uploadImageDataUrlToServer(
+        cutout,
+        idToken,
+        `${productDraft.sku || 'prod'}-cutout`
+      );
       setPrevPrimaryImageUrl(before);
-      setProductDraft((d) => ({ ...d, imageUrl: cutout }));
+      setProductDraft((d) => ({ ...d, imageUrl: uploaded.url }));
       showToast('Зургийн арын дэвсгэрийг арилгалаа. Хадгалах товчийг дарж баталгаажуулна уу.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Дэвсгэр арилгахад алдаа гарлаа.');
@@ -874,10 +906,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setUploadingPhoto(true);
     setErrorMsg(null);
     try {
-      const cutout = await removeBackgroundFromImage(src, { maxDim: 780, maxChars: 120000 });
+      const cutout = await removeBackgroundFromImage(src, { maxDim: 860, maxChars: 140000 });
+      const idToken = user ? await user.getIdToken().catch(() => null) : null;
+      const uploaded = await uploadImageDataUrlToServer(
+        cutout,
+        idToken,
+        `${productDraft.sku || 'prod'}-gal`
+      );
       setProductDraft((d) => ({
         ...d,
-        galleryUrls: d.galleryUrls.map((u, i) => (i === index ? cutout : u)),
+        galleryUrls: d.galleryUrls.map((u, i) => (i === index ? uploaded.url : u)),
       }));
       showToast(`Цомгийн ${index + 1}-р зургийн дэвсгэрийг арилгалаа.`);
     } catch (err) {
@@ -897,17 +935,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setErrorMsg('Нэмэлт цомгийн хамгийн ихдээ 4 зураг оруулах боломжтой.');
         return;
       }
+      const idToken = user ? await user.getIdToken().catch(() => null) : null;
       const selected = Array.from(files).slice(0, remainingSlots);
-      const encoded: string[] = [];
+      const uploadedUrls: string[] = [];
       for (const file of selected) {
-        const dataUrl = await compressImageToDataUrl(file, { maxDim: 780, maxChars: 120000 });
-        encoded.push(dataUrl);
+        const res = await uploadProductImageToServer(file, idToken, {
+          maxDim: 1100,
+          maxChars: 120000,
+          prefix: `${productDraft.sku || 'prod'}-gal`,
+        });
+        uploadedUrls.push(res.url);
       }
       setProductDraft((d) => ({
         ...d,
-        galleryUrls: [...d.galleryUrls, ...encoded].slice(0, 4),
+        galleryUrls: [...d.galleryUrls, ...uploadedUrls].slice(0, 4),
       }));
-      showToast(`${encoded.length} нэмэлт зураг цомогт нэмэгдлээ.`);
+      showToast(`${uploadedUrls.length} нэмэлт зураг цомогт нэмэгдлээ.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Зураг ачаалахад алдаа гарлаа.');
     } finally {
@@ -2929,7 +2972,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               {order.bankTransferRef}
                             </td>
                             <td className={`px-4 py-3.5 font-medium ${t.status[order.status]}`}>
-                              {getOrderStatusLabel(order.status, contentForm)}
+                              <div>{getOrderStatusLabel(order.status, contentForm)}</div>
+                              {order.status === 'pending_verification' &&
+                                order.paymentExpiresAt &&
+                                (() => {
+                                  const cd = formatOrderCountdown(
+                                    order.paymentExpiresAt,
+                                    expiryClockMs
+                                  );
+                                  if (!cd) return null;
+                                  return (
+                                    <div
+                                      className={`font-mono-data mt-0.5 text-[10px] ${
+                                        cd.expired ? 'text-rose-400' : 'text-amber-300/85'
+                                      }`}
+                                    >
+                                      {cd.expired ? 'Хугацаа дууссан' : `Үлдсэн: ${cd.label}`}
+                                    </div>
+                                  );
+                                })()}
                             </td>
                             <td className={`font-mono-data px-4 py-3.5 text-right ${t.textPrimary}`}>
                               {formatCurrency(order.total)}
@@ -2994,6 +3055,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <span>Шошго хэвлэх</span>
                           </button>
                         </div>
+                        {selectedOrder.status === 'pending_verification' &&
+                          selectedOrder.paymentExpiresAt &&
+                          (() => {
+                            const cd = formatOrderCountdown(
+                              selectedOrder.paymentExpiresAt,
+                              expiryClockMs
+                            );
+                            if (!cd) return null;
+                            return (
+                              <span
+                                className={`font-mono-data rounded border px-2 py-0.5 text-[10px] font-semibold ${
+                                  cd.expired
+                                    ? 'border-rose-500/35 bg-rose-500/15 text-rose-300'
+                                    : 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+                                }`}
+                              >
+                                {cd.expired ? 'Хугацаа дууссан' : `Нөөц хадгалах: ${cd.label}`}
+                              </span>
+                            );
+                          })()}
                       </div>
                     </div>
 
@@ -5846,6 +5927,60 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       }
                       className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
                     />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label htmlFor="cfg-expiry" className={`block text-xs ${t.textMuted}`}>
+                        Төлөгдөөгүй захиалга автоматаар цуцлах хугацаа (минут)
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { label: '15 мин', value: 15 },
+                          { label: '30 мин', value: 30 },
+                          { label: '60 мин', value: 60 },
+                          { label: 'Унтраах', value: 0 },
+                        ].map((preset) => {
+                          const current = bankForm.orderExpiryMinutes ?? 30;
+                          const active = current === preset.value;
+                          return (
+                            <button
+                              key={preset.value}
+                              type="button"
+                              onClick={() =>
+                                setBankForm((b) => ({ ...b, orderExpiryMinutes: preset.value }))
+                              }
+                              className={`rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                                active
+                                  ? 'border-[#8E82FA] bg-[#8E82FA]/25 text-[#F2F0FA]'
+                                  : 'border-white/15 bg-white/5 text-[#9BA2B8] hover:text-white'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <input
+                      id="cfg-expiry"
+                      type="number"
+                      min={0}
+                      max={1440}
+                      value={bankForm.orderExpiryMinutes ?? 30}
+                      onChange={(e) =>
+                        setBankForm((b) => ({
+                          ...b,
+                          orderExpiryMinutes: Math.min(
+                            1440,
+                            Math.max(0, Math.floor(Number(e.target.value) || 0))
+                          ),
+                        }))
+                      }
+                      className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                    <p className={`mt-1 text-[11px] ${t.textFaint}`}>
+                      Захиалга үүсэхэд барааны нөөц шууд хадгалагдаж, энэ хугацаанд баталгаажаагүй бол захиалга автоматаар цуцлагдан нөөц буцаагдана (0 бол унтраана).
+                    </p>
                   </div>
                 </div>
 
