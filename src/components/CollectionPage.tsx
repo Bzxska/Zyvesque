@@ -1,14 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpDown, LayoutGrid, Search, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, Clock, LayoutGrid, Search, X } from 'lucide-react';
 import type {
   Product,
+  ProductCardDisplay,
   ProductCategory,
   ProductSortOption,
   SiteContent,
   StoreCategory,
 } from '../types/store';
 import {
+  DEFAULT_PRODUCT_CARD_DISPLAY,
+  computeDropCountdown,
   formatCurrency,
+  formatRestockCountdown,
   getCategoryLabel,
   getTotalProductStock,
   hasVisibleText,
@@ -22,6 +26,7 @@ interface CollectionPageProps {
   totalCatalogCount: number;
   categories: StoreCategory[];
   siteContent: SiteContent;
+  cardDisplay?: ProductCardDisplay;
   selectedCategory: 'All' | ProductCategory;
   onSelectCategory: (cat: 'All' | ProductCategory) => void;
   sortBy: ProductSortOption;
@@ -46,6 +51,7 @@ export const CollectionPage: React.FC<CollectionPageProps> = ({
   totalCatalogCount,
   categories,
   siteContent,
+  cardDisplay = DEFAULT_PRODUCT_CARD_DISPLAY,
   selectedCategory,
   onSelectCategory,
   sortBy,
@@ -372,74 +378,147 @@ export const CollectionPage: React.FC<CollectionPageProps> = ({
           )}
         </div>
       ) : (
-        <div className="mt-8 grid grid-cols-2 gap-3 sm:gap-5 md:gap-6 lg:grid-cols-3">
-          {products.map((product) => {
-            const totalStock = getTotalProductStock(product);
-            const outOfStock = isProductOutOfStock(product);
-            return (
-              <article
-                key={product.id}
-                className="cosmic-glass group flex flex-col overflow-hidden rounded-md border border-[rgba(132,124,250,0.22)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[rgba(148,140,255,0.48)] hover:shadow-[0_12px_32px_rgba(74,58,240,0.22)]"
-              >
-                <button
-                  type="button"
-                  onClick={() => onInspectProduct(product)}
-                  aria-label={`${product.name} дэлгэрэнгүй үзэх`}
-                  className="block w-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8E82FA]"
-                >
-                  <GarmentVisual
-                    garmentType={product.garmentType}
-                    motifType={product.motifType}
-                    imageUrl={product.imageUrl}
-                    hoverImageUrl={product.galleryUrls?.[0]}
-                    alt={product.name}
-                    className="aspect-[6/5] w-full border-b border-[rgba(132,124,250,0.16)] sm:aspect-auto sm:h-56 lg:h-[250px]"
-                  />
-                </button>
+        <CollectionProductCards
+          products={products}
+          categories={categories}
+          siteContent={siteContent}
+          cardDisplay={cardDisplay}
+          isEditMode={isEditMode}
+          selectField={selectField}
+          onInspectProduct={onInspectProduct}
+          onQuickAdd={onQuickAdd}
+        />
+      )}
+    </section>
+  );
+};
 
-                <div className="flex flex-1 flex-col justify-between p-2.5 sm:p-3.5">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-[#9B9BC2] sm:text-[11px]">
-                      <span className="truncate">{getCategoryLabel(product.category, siteContent, categories)}</span>
-                      {product.dropTag && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate text-[#A9A0FF]">{product.dropTag}</span>
-                        </>
-                      )}
-                    </div>
-                    <h2 className="mt-1 text-[13px] font-semibold leading-tight text-[#F2F0FA] sm:text-[15px]">
-                      <button
-                        type="button"
-                        onClick={() => onInspectProduct(product)}
-                        className="line-clamp-1 text-left hover:text-[#A9A0FF] transition-colors cursor-pointer"
-                      >
-                        {product.name}
-                      </button>
-                    </h2>
-                    <p className="mt-0.5 line-clamp-1 text-[11px] text-[#9B9BC2]">{product.fabricSpec}</p>
+const CollectionProductCards: React.FC<{
+  products: Product[];
+  categories: StoreCategory[];
+  siteContent: SiteContent;
+  cardDisplay: ProductCardDisplay;
+  isEditMode: boolean;
+  selectField: ReturnType<typeof useVisualEditor>['selectField'];
+  onInspectProduct: (product: Product) => void;
+  onQuickAdd: (product: Product) => void;
+}> = ({
+  products,
+  categories,
+  siteContent,
+  cardDisplay,
+  isEditMode,
+  selectField,
+  onInspectProduct,
+  onQuickAdd,
+}) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const hasActiveRestockCountdown = products.some((p) => {
+    if (!isProductOutOfStock(p) || !p.restockAt) return false;
+    const cd = computeDropCountdown(p.restockAt, nowMs);
+    return cd.valid && !cd.expired;
+  });
+
+  useEffect(() => {
+    if (!hasActiveRestockCountdown) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActiveRestockCountdown]);
+
+  const showFooterRow = cardDisplay.showPrice || cardDisplay.showStock || cardDisplay.showAddButton;
+
+  return (
+    <div className="mt-8 grid grid-cols-2 gap-3 sm:gap-5 md:gap-6 lg:grid-cols-3">
+      {products.map((product) => {
+        const totalStock = getTotalProductStock(product);
+        const outOfStock = isProductOutOfStock(product);
+        const isUnlimited = Boolean(product.unlimitedStock);
+        const restockCountdown =
+          outOfStock && product.restockAt ? computeDropCountdown(product.restockAt, nowMs) : null;
+        const showRestockTimer = Boolean(restockCountdown?.valid && !restockCountdown.expired);
+        return (
+          <article
+            key={product.id}
+            className="cosmic-glass group flex flex-col overflow-hidden rounded-md border border-[rgba(132,124,250,0.22)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[rgba(148,140,255,0.48)] hover:shadow-[0_12px_32px_rgba(74,58,240,0.22)]"
+          >
+            <button
+              type="button"
+              onClick={() => onInspectProduct(product)}
+              aria-label={`${product.name} дэлгэрэнгүй үзэх`}
+              className="block w-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8E82FA]"
+            >
+              <GarmentVisual
+                garmentType={product.garmentType}
+                motifType={product.motifType}
+                imageUrl={product.imageUrl}
+                hoverImageUrl={product.galleryUrls?.[0]}
+                alt={product.name}
+                className="aspect-[6/5] w-full border-b border-[rgba(132,124,250,0.16)] sm:aspect-auto sm:h-56 lg:h-[250px]"
+              />
+            </button>
+
+            <div className="flex flex-1 flex-col justify-between p-2.5 sm:p-3.5">
+              <div className="min-w-0">
+                {cardDisplay.showCategory && (
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-[#9B9BC2] sm:text-[11px]">
+                    <span className="truncate">
+                      {getCategoryLabel(product.category, siteContent, categories)}
+                    </span>
                   </div>
+                )}
+                <h2
+                  className={`${cardDisplay.showCategory ? 'mt-1' : ''} text-[13px] font-semibold leading-tight text-[#F2F0FA] sm:text-[15px]`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onInspectProduct(product)}
+                    className="line-clamp-1 text-left hover:text-[#A9A0FF] transition-colors cursor-pointer"
+                  >
+                    {product.name}
+                  </button>
+                </h2>
+                {cardDisplay.showFabricSpec && (
+                  <p className="mt-0.5 line-clamp-1 text-[11px] text-[#9B9BC2]">
+                    {product.fabricSpec}
+                  </p>
+                )}
+                {showRestockTimer && restockCountdown && (
+                  <div className="mt-1.5 inline-flex items-center gap-1 rounded border border-[rgba(132,124,250,0.3)] bg-[#110F2E]/90 px-2 py-0.5 font-mono-data text-[10px] font-semibold text-[#C6C0FF] sm:text-[11px]">
+                    <Clock className="h-3 w-3 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
+                    <span>{formatRestockCountdown(restockCountdown)}</span>
+                  </div>
+                )}
+              </div>
 
-                  <div className="mt-2 flex flex-col gap-2 border-t border-[rgba(132,124,250,0.14)] pt-2 sm:mt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:pt-2.5">
+              {showFooterRow && (
+                <div className="mt-2 flex flex-col gap-2 border-t border-[rgba(132,124,250,0.14)] pt-2 sm:mt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:pt-2.5">
+                  {(cardDisplay.showPrice || cardDisplay.showStock) && (
                     <div className="min-w-0">
-                      <p className="font-mono-data text-sm font-semibold leading-tight text-[#F2F0FA] sm:text-[15px]">
-                        {formatCurrency(product.price)}
-                      </p>
-                      {(outOfStock
-                        ? hasVisibleText(siteContent.productOutOfStockLabel)
-                        : hasVisibleText(siteContent.productStockLeftSuffix)) && (
-                        <p className="text-[10px] leading-tight text-[#9B9BC2] sm:text-[11px]">
-                          {outOfStock ? (
-                            <EditableText field="productOutOfStockLabel" />
-                          ) : (
-                            <>
-                              {totalStock} <EditableText field="productStockLeftSuffix" />
-                            </>
-                          )}
+                      {cardDisplay.showPrice && (
+                        <p className="font-mono-data text-sm font-semibold leading-tight text-[#F2F0FA] sm:text-[15px]">
+                          {formatCurrency(product.price)}
                         </p>
                       )}
+                      {cardDisplay.showStock &&
+                        (outOfStock
+                          ? hasVisibleText(siteContent.productOutOfStockLabel)
+                          : isUnlimited || hasVisibleText(siteContent.productStockLeftSuffix)) && (
+                          <p className="text-[10px] leading-tight text-[#9B9BC2] sm:text-[11px]">
+                            {outOfStock ? (
+                              <EditableText field="productOutOfStockLabel" />
+                            ) : isUnlimited ? (
+                              'Хязгааргүй'
+                            ) : (
+                              <>
+                                {totalStock} <EditableText field="productStockLeftSuffix" />
+                              </>
+                            )}
+                          </p>
+                        )}
                     </div>
-                    {(outOfStock
+                  )}
+                  {cardDisplay.showAddButton &&
+                    (outOfStock
                       ? hasVisibleText(siteContent.productOutOfStockLabel)
                       : hasVisibleText(siteContent.productAddBtn)) && (
                       <button
@@ -462,13 +541,12 @@ export const CollectionPage: React.FC<CollectionPageProps> = ({
                         )}
                       </button>
                     )}
-                  </div>
                 </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
-    </section>
+              )}
+            </div>
+          </article>
+        );
+      })}
+    </div>
   );
 };

@@ -60,7 +60,7 @@ service cloud.firestore {
         'name', 'sku', 'category', 'price', 'description',
         'fabricSpec', 'motifType', 'garmentType', 'sizes',
         'stock', 'sizeStock', 'featured', 'displayOrder',
-        'dropTag', 'releaseAt', 'imageUrl', 'galleryUrls', 'customSizeChart', 'active', 'createdAt', 'updatedAt'
+        'dropTag', 'releaseAt', 'unlimitedStock', 'restockAt', 'imageUrl', 'galleryUrls', 'customSizeChart', 'active', 'createdAt', 'updatedAt'
       ])
       && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
       && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 40 && data.sku.matches('^[A-Z0-9_\\-]+$')
@@ -77,6 +77,8 @@ service cloud.firestore {
       && (!('displayOrder' in data) || (data.displayOrder is number && data.displayOrder >= 0 && data.displayOrder <= 10000))
       && (!('dropTag' in data) || (data.dropTag is string && data.dropTag.size() <= 40))
       && (!('releaseAt' in data) || (data.releaseAt is string && data.releaseAt.size() <= 40))
+      && (!('unlimitedStock' in data) || data.unlimitedStock is bool)
+      && (!('restockAt' in data) || (data.restockAt is string && data.restockAt.size() <= 40))
       && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 450000))
       && (!('galleryUrls' in data) || (
         data.galleryUrls is list && data.galleryUrls.size() <= 4 && (
@@ -153,7 +155,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'bankName', 'accountHolder', 'accountNumber',
         'transferInstructions', 'currency', 'freeShippingThreshold',
-        'flatShippingFee', 'orderExpiryMinutes', 'categories', 'promoCodes', 'sizeCharts', 'siteContent', 'textOffsets', 'textStyles', 'customTexts', 'updatedAt'
+        'flatShippingFee', 'orderExpiryMinutes', 'frontPageProductLimit', 'productCardDisplay', 'categories', 'promoCodes', 'sizeCharts', 'siteContent', 'textOffsets', 'textStyles', 'customTexts', 'updatedAt'
       ])
       && data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 100
       && data.accountHolder is string && data.accountHolder.size() >= 2 && data.accountHolder.size() <= 120
@@ -163,6 +165,16 @@ service cloud.firestore {
       && data.freeShippingThreshold is number && data.freeShippingThreshold >= 0 && data.freeShippingThreshold <= 50000000
       && data.flatShippingFee is number && data.flatShippingFee >= 0 && data.flatShippingFee <= 1000000
       && (!('orderExpiryMinutes' in data) || (data.orderExpiryMinutes is number && data.orderExpiryMinutes >= 0 && data.orderExpiryMinutes <= 1440))
+      && (!('frontPageProductLimit' in data) || (data.frontPageProductLimit is number && data.frontPageProductLimit >= 0 && data.frontPageProductLimit <= 200))
+      && (!('productCardDisplay' in data) || (
+        data.productCardDisplay is map
+        && data.productCardDisplay.keys().hasOnly(['showCategory', 'showFabricSpec', 'showPrice', 'showStock', 'showAddButton'])
+        && (!('showCategory' in data.productCardDisplay) || data.productCardDisplay.showCategory is bool)
+        && (!('showFabricSpec' in data.productCardDisplay) || data.productCardDisplay.showFabricSpec is bool)
+        && (!('showPrice' in data.productCardDisplay) || data.productCardDisplay.showPrice is bool)
+        && (!('showStock' in data.productCardDisplay) || data.productCardDisplay.showStock is bool)
+        && (!('showAddButton' in data.productCardDisplay) || data.productCardDisplay.showAddButton is bool)
+      ))
       && (!('categories' in data) || (
         data.categories is list && data.categories.size() <= 20 && (
           data.categories.size() == 0 || (

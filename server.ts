@@ -386,30 +386,32 @@ async function startServer() {
           }
         }
 
-        const availableSizeStock = getLiveSizeStock(product, line.size);
-        const neededForSize =
-          requestedPerSize.get(`${line.productId}::${line.size.toUpperCase()}`) ?? line.quantity;
-        if (availableSizeStock < neededForSize) {
-          res.status(409).json({
-            ok: false,
-            code: 'INSUFFICIENT_STOCK',
-            error:
-              availableSizeStock <= 0
-                ? `«${productName}» (${line.size}) хэмжээний үлдэгдэл дууссан байна.`
-                : `«${productName}» (${line.size}) хэмжээнээс ердөө ${availableSizeStock} ширхэг үлдсэн байна.`,
-          });
-          return;
-        }
+        if (!product.unlimitedStock) {
+          const availableSizeStock = getLiveSizeStock(product, line.size);
+          const neededForSize =
+            requestedPerSize.get(`${line.productId}::${line.size.toUpperCase()}`) ?? line.quantity;
+          if (availableSizeStock < neededForSize) {
+            res.status(409).json({
+              ok: false,
+              code: 'INSUFFICIENT_STOCK',
+              error:
+                availableSizeStock <= 0
+                  ? `«${productName}» (${line.size}) хэмжээний үлдэгдэл дууссан байна.`
+                  : `«${productName}» (${line.size}) хэмжээнээс ердөө ${availableSizeStock} ширхэг үлдсэн байна.`,
+            });
+            return;
+          }
 
-        const totalProductStock = Math.max(0, Math.floor(Number(product.stock) || 0));
-        const neededForProduct = requestedPerProduct.get(line.productId) ?? line.quantity;
-        if (totalProductStock < neededForProduct) {
-          res.status(409).json({
-            ok: false,
-            code: 'INSUFFICIENT_STOCK',
-            error: `«${productName}» барааны үлдэгдэл хүрэлцэхгүй байна.`,
-          });
-          return;
+          const totalProductStock = Math.max(0, Math.floor(Number(product.stock) || 0));
+          const neededForProduct = requestedPerProduct.get(line.productId) ?? line.quantity;
+          if (totalProductStock < neededForProduct) {
+            res.status(409).json({
+              ok: false,
+              code: 'INSUFFICIENT_STOCK',
+              error: `«${productName}» барааны үлдэгдэл хүрэлцэхгүй байна.`,
+            });
+            return;
+          }
         }
 
         const unitPrice = Math.min(50000000, Math.max(0, Number(product.price) || 0));

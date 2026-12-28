@@ -83,6 +83,7 @@ import {
   loadPersistedCart,
   mergeSiteContent,
   recommendSize,
+  resolveProductCardDisplay,
   reconcileCartWithCatalog,
   resolveStoreCategories,
   resolveStoreSizeCharts,
@@ -476,22 +477,23 @@ export default function App() {
 
   const handleAddToBag = (product: Product, size: string, quantity = 1) => {
     const requestedQty = Math.max(1, Math.floor(Number(quantity) || 1));
-    const maxForSize = getSizeStock(product, size);
-    if (maxForSize <= 0) {
+    const isUnlimited = Boolean(product.unlimitedStock);
+    const maxForSize = isUnlimited ? Number.MAX_SAFE_INTEGER : getSizeStock(product, size);
+    if (!isUnlimited && maxForSize <= 0) {
       setBagToast(`${product.name} (${size}) размер дууссан байна`);
       setTimeout(() => setBagToast(null), 2400);
       return;
     }
     const currentQty =
       cart.find((item) => item.productId === product.id && item.size === size)?.quantity ?? 0;
-    const remainingCanAdd = Math.max(0, maxForSize - currentQty);
-    if (remainingCanAdd <= 0) {
+    const remainingCanAdd = isUnlimited ? requestedQty : Math.max(0, maxForSize - currentQty);
+    if (!isUnlimited && remainingCanAdd <= 0) {
       setBagToast(`${product.name} (${size}) хамгийн ихдээ ${maxForSize} ширхэг үлдсэн байна`);
       setTimeout(() => setBagToast(null), 2400);
       return;
     }
 
-    const qtyToAdd = Math.min(requestedQty, remainingCanAdd);
+    const qtyToAdd = isUnlimited ? requestedQty : Math.min(requestedQty, remainingCanAdd);
 
     setCart((prev) => {
       const idx = prev.findIndex(
@@ -499,7 +501,10 @@ export default function App() {
       );
       if (idx >= 0) {
         const next = [...prev];
-        next[idx] = { ...next[idx], quantity: Math.min(maxForSize, next[idx].quantity + qtyToAdd) };
+        const nextQty = isUnlimited
+          ? Math.min(100, next[idx].quantity + qtyToAdd)
+          : Math.min(maxForSize, next[idx].quantity + qtyToAdd);
+        next[idx] = { ...next[idx], quantity: nextQty };
         return next;
       }
       return [
@@ -520,7 +525,7 @@ export default function App() {
     });
     const qtySuffix = qtyToAdd > 1 ? ` × ${qtyToAdd}` : '';
     const cappedNote =
-      qtyToAdd < requestedQty ? ` (нийт үлдэгдэл: ${maxForSize}ш)` : '';
+      !isUnlimited && qtyToAdd < requestedQty ? ` (нийт үлдэгдэл: ${maxForSize}ш)` : '';
     setBagToast(`${product.name} (${size})${qtySuffix} сагсанд нэмэгдлээ${cappedNote}`);
     setTimeout(() => setBagToast(null), 2600);
   };
@@ -529,7 +534,7 @@ export default function App() {
     if (delta > 0) {
       const product = products.find((p) => p.id === productId);
       const current = cart.find((c) => c.productId === productId && c.size === size);
-      if (product && current) {
+      if (product && current && !product.unlimitedStock) {
         const maxForSize = getSizeStock(product, size);
         if (current.quantity + delta > maxForSize) {
           setBagToast(`${product.name} (${size}) үлдэгдэл: ${maxForSize} ширхэг`);
@@ -542,7 +547,7 @@ export default function App() {
       prev
         .map((item) =>
           item.productId === productId && item.size === size
-            ? { ...item, quantity: item.quantity + delta }
+            ? { ...item, quantity: Math.min(100, item.quantity + delta) }
             : item
         )
         .filter((item) => item.quantity > 0)
@@ -928,6 +933,7 @@ function StorefrontShell({
               categories={storeCategories}
               selectedCategory={selectedCategory}
               siteContent={siteContent}
+              cardDisplay={resolveProductCardDisplay(storeConfig)}
               onSelectCategory={onSelectCategory}
               sortBy={sortBy}
               onSortChange={onSortChange}
@@ -964,6 +970,8 @@ function StorefrontShell({
                 totalCatalogCount={products.length}
                 categories={storeCategories}
                 siteContent={siteContent}
+                frontPageProductLimit={storeConfig.frontPageProductLimit ?? 0}
+                cardDisplay={resolveProductCardDisplay(storeConfig)}
                 onInspectProduct={(p) => onInspectProduct(p)}
                 onQuickAdd={onQuickAdd}
                 onOpenCollectionPage={onOpenCollectionPage}

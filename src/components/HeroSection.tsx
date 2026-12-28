@@ -200,27 +200,49 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                       )
                   : undefined
               }
-              className="enter-fade enter-stagger-3 reticle-frame cosmic-glass mx-auto mt-6 w-full max-w-3xl rounded-md border border-[rgba(132,124,250,0.28)] px-5 py-3"
+              className="enter-fade enter-stagger-3 reticle-frame cosmic-glass mx-auto mt-6 w-full max-w-3xl rounded-md border border-[rgba(132,124,250,0.28)] px-3 py-2.5 sm:px-5 sm:py-3"
             >
-              <div className="flex flex-col items-center justify-between gap-3 text-center sm:flex-row sm:text-left">
+              <div className="flex flex-row items-center gap-2.5 sm:gap-4">
                 {hasVisibleText(siteContent.heroRightTag) && (
-                  <div className="flex shrink-0 items-center gap-3">
-                    <ChromeChainStarMotif className="h-7 w-7 shrink-0" />
-                    <EditableText
-                      field="heroRightTag"
-                      className="font-pixel whitespace-nowrap rounded border border-[rgba(169,160,255,0.35)] bg-[#5848F2]/20 px-2.5 py-1 text-[10px] tracking-[0.14em] text-[#EFE0F7]"
-                    />
+                  <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+                    <ChromeChainStarMotif className="h-4 w-4 shrink-0 sm:h-6 sm:w-6" />
+                    <div className="font-pixel rounded border border-[rgba(169,160,255,0.35)] bg-[#5848F2]/20 px-1.5 py-1 text-center text-[8px] leading-[1.35] tracking-[0.02em] text-[#EFE0F7] sm:px-2.5 sm:py-1.5 sm:text-[10px] sm:tracking-[0.1em]">
+                      {isEditMode ? (
+                        <EditableText field="heroRightTag" className="whitespace-pre-line" />
+                      ) : siteContent.heroRightTag.includes('\n') ? (
+                        <span className="whitespace-pre-line">{siteContent.heroRightTag}</span>
+                      ) : siteContent.heroRightTag.trim().split(/\s+/).length === 2 ? (
+                        (() => {
+                          const [first, second] = siteContent.heroRightTag.trim().split(/\s+/);
+                          return (
+                            <>
+                              <span className="block whitespace-nowrap">{first}</span>
+                              <span className="block whitespace-nowrap">{second}</span>
+                            </>
+                          );
+                        })()
+                      ) : (
+                        <EditableText field="heroRightTag" />
+                      )}
+                    </div>
                   </div>
                 )}
+                {hasVisibleText(siteContent.heroRightTag) &&
+                  hasVisibleText(siteContent.heroRightNote) && (
+                    <div
+                      aria-hidden="true"
+                      className="h-8 w-px shrink-0 bg-[rgba(132,124,250,0.24)] sm:h-9"
+                    />
+                  )}
                 {hasVisibleText(siteContent.heroRightNote) && (
-                  <p className="text-xs leading-relaxed text-[#E2E0F5] sm:text-sm">
-                    <EditableText field="heroRightNote" />
+                  <div className="min-w-0 flex-1 text-left text-[11px] leading-[1.4] text-[#E2E0F5] sm:text-right sm:text-sm sm:leading-normal">
+                    <EditableText as="p" field="heroRightNote" />
                     {!siteContent.heroRightNote.includes('Орон нутаг') && (
-                      <span className="mt-1 block font-medium text-[#C6C0FF] sm:mt-0 sm:inline">
-                        <span className="hidden sm:inline"> · </span>Орон нутагруу хүргэнэ.
-                      </span>
+                      <p className="mt-0.5 font-medium text-[#C6C0FF] sm:mt-1">
+                        Орон нутагруу хүргэнэ.
+                      </p>
                     )}
-                  </p>
+                  </div>
                 )}
               </div>
             </div>

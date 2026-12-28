@@ -134,7 +134,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
   const getItemMaxStock = (item: CartItem): number | null => {
     const product = products.find((p) => p.id === item.productId);
-    if (!product) return null;
+    if (!product || product.unlimitedStock) return null;
     return getSizeStock(product, item.size);
   };
 

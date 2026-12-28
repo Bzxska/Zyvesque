@@ -17,6 +17,7 @@ import {
   Flame,
   Grid3X3,
   ImagePlus,
+  Infinity as InfinityIcon,
   KeyRound,
   Landmark,
   List,
@@ -58,6 +59,7 @@ import type {
   Order,
   OrderStatus,
   Product,
+  ProductCardDisplay,
   ProductCategory,
   ProductCostMap,
   ProductCustomSizeChart,
@@ -107,6 +109,7 @@ import {
   isoToDatetimeLocalInput,
   mergeSiteContent,
   ordersToCsv,
+  resolveProductCardDisplay,
   resolveStoreCategories,
   resolveStoreSizeCharts,
   sanitizeCustomSizeChart,
@@ -115,7 +118,7 @@ import {
 import { MotifRenderer, ZyvesqueNavbarLogo } from './ChromeMotifs';
 import { SpaceBackdrop } from './SpaceBackdrop';
 
-type AdminTab = 'overview' | 'profit' | 'transfers' | 'inventory' | 'content' | 'bank' | 'access';
+type AdminTab = 'overview' | 'profit' | 'transfers' | 'inventory' | 'categories' | 'content' | 'bank' | 'access';
 
 interface AdminDashboardProps {
   user: User | null;
@@ -165,6 +168,7 @@ interface ProductDraft {
   costPrice: string;
   stock: string;
   sizeStock: Record<string, number>;
+  unlimitedStock: boolean;
   featured: boolean;
   displayOrder?: number;
   fabricSpec: string;
@@ -172,6 +176,7 @@ interface ProductDraft {
   motifType: MotifType;
   dropTag: string;
   releaseAt: string;
+  restockAt: string;
   sizesText: string;
   description: string;
   imageUrl: string;
@@ -234,13 +239,15 @@ function emptyProductDraft(defaultCategory: ProductCategory = 'Hoodies'): Produc
     costPrice: '',
     stock: String(computeTotalStockFromSizes(sizeStock, defaultSizes)),
     sizeStock,
+    unlimitedStock: false,
     featured: false,
     displayOrder: undefined,
     fabricSpec: '500 GSM Нягт Даавуу',
     garmentType: 'hoodie',
     motifType: 'chain',
-    dropTag: 'Цуврал 04',
+    dropTag: '',
     releaseAt: '',
+    restockAt: '',
     sizesText: defaultSizes.join(', '),
     description: 'Zyvesque улирлын хүнд жингийн тусгай оёдлын хувцас.',
     imageUrl: '',
@@ -265,6 +272,7 @@ function draftFromProduct(p: Product, costPrice?: number): ProductDraft {
         : '',
     stock: String(computeTotalStockFromSizes(sizeStock, p.sizes)),
     sizeStock,
+    unlimitedStock: Boolean(p.unlimitedStock),
     featured: Boolean(p.featured),
     displayOrder: p.displayOrder,
     fabricSpec: p.fabricSpec,
@@ -272,6 +280,7 @@ function draftFromProduct(p: Product, costPrice?: number): ProductDraft {
     motifType: p.motifType,
     dropTag: p.dropTag ?? '',
     releaseAt: isoToDatetimeLocalInput(p.releaseAt),
+    restockAt: isoToDatetimeLocalInput(p.restockAt),
     sizesText: p.sizes.join(', '),
     description: p.description,
     imageUrl: p.imageUrl ?? '',
@@ -369,10 +378,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     resolveStoreCategories(storeConfig)
   );
   const [newCategoryLabel, setNewCategoryLabel] = useState('');
-  const [showCategoryManager, setShowCategoryManager] = useState(false);
 
   // Bank & Promo Settings Form state
   const [bankForm, setBankForm] = useState<StoreConfig>(storeConfig);
+  const [frontPageLimitDraft, setFrontPageLimitDraft] = useState<string>(() =>
+    String(storeConfig.frontPageProductLimit ?? 0)
+  );
+  const [cardDisplayForm, setCardDisplayForm] = useState<ProductCardDisplay>(() =>
+    resolveProductCardDisplay(storeConfig)
+  );
   const [expiryClockMs, setExpiryClockMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -397,6 +411,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setSizeChartsForm(resolveStoreSizeCharts(storeConfig));
     setCategoriesForm(resolveStoreCategories(storeConfig));
     setBankForm(storeConfig);
+    setFrontPageLimitDraft(String(storeConfig.frontPageProductLimit ?? 0));
+    setCardDisplayForm(resolveProductCardDisplay(storeConfig));
   }, [storeConfig]);
 
   const [countdownPreviewNow, setCountdownPreviewNow] = useState<number>(() => Date.now());
@@ -525,7 +541,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     [products]
   );
   const outOfStockCount = useMemo(
-    () => products.filter((p) => getTotalProductStock(p) <= 0).length,
+    () => products.filter((p) => !p.unlimitedStock && getTotalProductStock(p) <= 0).length,
     [products]
   );
   const filteredInventoryProducts = useMemo(() => {
@@ -533,7 +549,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return products.filter((p) => {
       if (inventoryCategoryFilter !== 'All' && p.category !== inventoryCategoryFilter) return false;
       if (inventoryStockFilter === 'low' && !hasLowStockWarning(p, 3)) return false;
-      if (inventoryStockFilter === 'out' && getTotalProductStock(p) > 0) return false;
+      if (inventoryStockFilter === 'out' && (p.unlimitedStock || getTotalProductStock(p) > 0)) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -565,6 +581,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     let totalUnits = 0;
     let totalValue = 0;
     for (const p of products) {
+      if (p.unlimitedStock) continue;
       const qty = getTotalProductStock(p);
       totalUnits += qty;
       totalValue += qty * p.price;
@@ -1010,6 +1027,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         price: Math.max(1, parsedPrice),
         stock: totalStock,
         sizeStock: syncedSizeStock,
+        unlimitedStock: productDraft.unlimitedStock,
         featured: productDraft.featured,
         displayOrder:
           typeof productDraft.displayOrder === 'number'
@@ -1020,9 +1038,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         fabricSpec: productDraft.fabricSpec.trim() || '450 GSM Хөвөн',
         garmentType: isNew ? categoryVisuals.garmentType : productDraft.garmentType,
         motifType: isNew ? categoryVisuals.motifType : productDraft.motifType,
-        dropTag: productDraft.dropTag.trim() || undefined,
+        dropTag: undefined,
         releaseAt: productDraft.releaseAt.trim()
           ? datetimeLocalInputToIso(productDraft.releaseAt) || undefined
+          : undefined,
+        restockAt: productDraft.restockAt.trim()
+          ? datetimeLocalInputToIso(productDraft.restockAt) || undefined
           : undefined,
         sizes: finalSizes,
         description: cleanDesc,
@@ -1153,19 +1174,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleSaveDisplaySettings = async () => {
+    const parsedLimit = Math.min(
+      200,
+      Math.max(0, Math.floor(Number(frontPageLimitDraft) || 0))
+    );
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onUpdateStoreConfig({
+        ...storeConfig,
+        frontPageProductLimit: parsedLimit,
+        productCardDisplay: cardDisplayForm,
+      });
+      setFrontPageLimitDraft(String(parsedLimit));
+      showToast('Нүүр хуудасны тоо болон картын харагдцын тохиргоо хадгалагдлаа.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Харагдцын тохиргоо хадгалахад алдаа гарлаа.'
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const handleToggleFeatured = async (product: Product) => {
     const nextVal = !product.featured;
-    if (nextVal) {
-      const currentPinnedCount = products.filter(
-        (p) => p.featured && p.id !== product.id
-      ).length;
-      if (currentPinnedCount >= 3) {
-        setErrorMsg(
-          'Онцлох хэсэгт дээд тал нь 3 загвар онцлох боломжтой. Эхлээд аль нэг онцлох загварыг болиулна уу.'
-        );
-        return;
-      }
-    }
     setBusyAction(true);
     setErrorMsg(null);
     try {
@@ -1281,6 +1315,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     await persistCategories([...categoriesForm, { id, label }], `«${label}» ангилал нэмэгдлээ.`);
   };
 
+  const handleQuickAddCategory = async (presetId: string, label: string) => {
+    if (categoriesForm.length >= 20) {
+      setErrorMsg('Дээд тал нь 20 ангилал үүсгэх боломжтой.');
+      return;
+    }
+    if (
+      categoriesForm.some(
+        (c) => c.id.toLowerCase() === presetId.toLowerCase() || c.label.toLowerCase() === label.toLowerCase()
+      )
+    ) {
+      return;
+    }
+    const existingIds = categoriesForm.map((c) => c.id);
+    const id = existingIds.some((existing) => existing.toLowerCase() === presetId.toLowerCase())
+      ? generateCategoryId(presetId, existingIds)
+      : presetId;
+    await persistCategories([...categoriesForm, { id, label }], `«${label}» ангилал нэмэгдлээ.`);
+  };
+
   const handleRemoveCategory = async (catId: string) => {
     const target = categoriesForm.find((c) => c.id === catId);
     const next = categoriesForm.filter((c) => c.id !== catId);
@@ -1312,6 +1365,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         if (c.id === 'Accessories') return { ...c, label: contentForm.categoryAccessoriesLabel };
         return c;
       });
+      setCategoriesForm(updatedCategories);
       await onUpdateStoreConfig({
         ...storeConfig,
         categories: updatedCategories,
@@ -1550,6 +1604,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     profit: 'Ашиг ба Өртгийн шинжилгээ',
     transfers: 'Банкны шилжүүлгийн бүртгэл',
     inventory: 'Хувцас, Зураг ба Агуулах',
+    categories: 'Ангилал удирдах',
     content: 'Хуудасны текст ба Хэмжээ',
     bank: 'Банкны данс & Хямдралын код',
     access: 'Эзэмшигчийн аюулгүй байдал ба Эрх',
@@ -1575,6 +1630,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       icon: Package,
       badge: lowStockProducts.length > 0 ? lowStockProducts.length : undefined,
     },
+    {
+      id: 'categories',
+      label: 'Ангилал',
+      icon: Tag,
+      badge: activeCategories.length > 0 ? activeCategories.length : undefined,
+    },
     { id: 'content', label: 'Хуудасны текст', icon: Type },
     { id: 'bank', label: 'Банк & Хямдрал', icon: ShieldCheck },
     { id: 'access', label: 'Эзэмшигчийн эрх', icon: KeyRound },
@@ -1583,9 +1644,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleSelectTab = (tab: AdminTab) => {
     if (tab === 'bank') {
       setBankForm(storeConfig);
+    } else if (tab === 'categories') {
+      setCategoriesForm(resolveStoreCategories(storeConfig));
     } else if (tab === 'content') {
       setContentForm(mergeSiteContent(storeConfig.siteContent));
       setSizeChartsForm(resolveStoreSizeCharts(storeConfig));
+      setCategoriesForm(resolveStoreCategories(storeConfig));
     }
     setActiveTab(tab);
   };
@@ -3319,15 +3383,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowCategoryManager((prev) => !prev)}
+                    onClick={() => handleSelectTab('categories')}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
                   >
                     <Tag className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      {showCategoryManager
-                        ? 'Ангилал хаах'
-                        : `Ангилал удирдах (${activeCategories.length})`}
-                    </span>
+                    <span>Ангилал удирдах ({activeCategories.length})</span>
                   </button>
                   <button
                     type="button"
@@ -3373,6 +3433,81 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
                 </div>
               )}
+
+              {/* Front-Page Product Limit & Card Feature Display Settings */}
+              <div className={`rounded-xl border p-4 ${t.card}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className={`text-xs font-semibold ${t.textPrimary}`}>
+                      Нүүр хуудас &amp; Хувцасны картын харагдац
+                    </h3>
+                    <p className={`mt-0.5 text-[11px] ${t.textMuted}`}>
+                      Нүүр хуудсанд хэдэн загвар гаргах (0 = хязгааргүй бүгд) болон карт дээр ямар мэдээлэл харуулахаа тохируулна уу.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => void handleSaveDisplaySettings()}
+                    className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer ${t.btnPrimary}`}
+                  >
+                    Харагдац хадгалах
+                  </button>
+                </div>
+
+                <div className="mt-3.5 flex flex-col gap-4 border-t pt-3.5 lg:flex-row lg:items-center lg:justify-between border-[rgba(154,146,255,0.16)]">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <label
+                      htmlFor="inv-front-limit"
+                      className={`text-xs font-medium ${t.textMuted}`}
+                    >
+                      Нүүр хуудсанд гарах тоо:
+                    </label>
+                    <input
+                      id="inv-front-limit"
+                      type="number"
+                      min="0"
+                      max="200"
+                      value={frontPageLimitDraft}
+                      onChange={(e) => setFrontPageLimitDraft(e.target.value)}
+                      className={`font-mono-data w-20 rounded-lg border px-2.5 py-1.5 text-xs ${t.input}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setFrontPageLimitDraft('0')}
+                      className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
+                        Number(frontPageLimitDraft) === 0 ? t.navActive : t.btnSecondary
+                      }`}
+                    >
+                      Хязгааргүй (Бүгд)
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                    {(
+                      [
+                        ['showCategory', 'Ангилал'],
+                        ['showFabricSpec', 'Даавуу / материал'],
+                        ['showPrice', 'Үнэ'],
+                        ['showStock', 'Үлдэгдлийн тоо'],
+                        ['showAddButton', 'Сагслах товч'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label key={key} className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={cardDisplayForm[key]}
+                          onChange={(e) =>
+                            setCardDisplayForm((prev) => ({ ...prev, [key]: e.target.checked }))
+                          }
+                          className="h-3.5 w-3.5 accent-[#6F68D8]"
+                        />
+                        <span className={t.textPrimary}>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
 
               {/* Inventory Search & Filter Bar */}
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -3454,126 +3589,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              {showCategoryManager && (
-                <div className={`space-y-4 rounded-xl border p-5 ${t.card}`}>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
-                        Цуглуулгын ангилал нэмэх ба хасах
-                      </h3>
-                      <p className={`mt-0.5 text-xs ${t.textMuted}`}>
-                        Дэлгүүрийн шүүлтүүрийн мөрөнд харагдах ангиллуудыг нэмэх, нэр солих, дараалал
-                        өөрчлөх болон устгах боломжтой.
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() =>
-                          void persistCategories(categoriesForm, 'Ангиллын өөрчлөлт хадгалагдлаа.')
-                        }
-                        className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
-                      >
-                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Ангилал хадгалах</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      maxLength={60}
-                      value={newCategoryLabel}
-                      onChange={(e) => setNewCategoryLabel(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleAddCategory();
-                        }
-                      }}
-                      placeholder="Шинэ ангиллын нэр (жишээ: Малгай, Цүнх)..."
-                      className={`min-w-[220px] flex-1 rounded-lg border px-3 py-2 text-xs ${t.input}`}
-                    />
-                    <button
-                      type="button"
-                      disabled={busyAction}
-                      onClick={() => void handleAddCategory()}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
-                    >
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Нэмэх</span>
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                    {categoriesForm.map((cat, idx) => {
-                      const itemCount = products.filter((p) => p.category === cat.id).length;
-                      return (
-                        <div
-                          key={cat.id}
-                          className={`flex items-center gap-2 rounded-lg border p-2.5 ${t.subCard}`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <input
-                              type="text"
-                              maxLength={60}
-                              aria-label={`${cat.label} ангиллын нэр`}
-                              value={cat.label}
-                              onChange={(e) =>
-                                setCategoriesForm((prev) =>
-                                  prev.map((row) =>
-                                    row.id === cat.id ? { ...row, label: e.target.value } : row
-                                  )
-                                )
-                              }
-                              className={`w-full rounded border px-2.5 py-1 text-xs font-medium ${t.input}`}
-                            />
-                            <p className={`mt-1 text-[10px] ${t.textFaint}`}>
-                              {itemCount} загвар энэ ангилалд байна
-                            </p>
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <button
-                              type="button"
-                              disabled={busyAction || idx === 0}
-                              onClick={() => void handleMoveCategory(idx, -1)}
-                              aria-label={`${cat.label} дээш зөөх`}
-                              className={`rounded p-1 disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
-                            >
-                              <ArrowUp className="h-3 w-3" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyAction || idx === categoriesForm.length - 1}
-                              onClick={() => void handleMoveCategory(idx, 1)}
-                              aria-label={`${cat.label} доош зөөх`}
-                              className={`rounded p-1 disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
-                            >
-                              <ArrowDown className="h-3 w-3" aria-hidden="true" />
-                            </button>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => void handleRemoveCategory(cat.id)}
-                            aria-label={`${cat.label} ангилал устгах`}
-                            className="rounded-md border border-rose-500/30 p-1.5 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                    {categoriesForm.length === 0 && (
-                      <p className={`py-4 text-xs sm:col-span-2 lg:col-span-3 ${t.textMuted}`}>
-                        Одоогоор нэмэлт ангилал алга — дэлгүүрт зөвхөн «Бүгд» товч харагдана.
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
 
               {editorMode !== 'closed' && (
                 <form
@@ -3959,22 +3974,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                     <div>
                       <label htmlFor="pd-stock" className={`block text-xs font-medium ${t.textMuted}`}>
-                        Нийт үлдэгдэл (Автомат нийлбэр)
+                        Нийт үлдэгдэл {productDraft.unlimitedStock ? '(Хязгааргүй)' : '(Автомат нийлбэр)'}
                       </label>
                       <input
                         id="pd-stock"
-                        type="number"
+                        type="text"
                         readOnly
-                        value={computeTotalStockFromSizes(
-                          syncSizeStockDraft(
-                            productDraft.sizesText
-                              .split(',')
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                            productDraft.sizeStock,
-                            Number(productDraft.stock) || 0
-                          )
-                        )}
+                        value={
+                          productDraft.unlimitedStock
+                            ? '∞ Хязгааргүй'
+                            : String(
+                                computeTotalStockFromSizes(
+                                  syncSizeStockDraft(
+                                    productDraft.sizesText
+                                      .split(',')
+                                      .map((s) => s.trim())
+                                      .filter(Boolean),
+                                    productDraft.sizeStock,
+                                    Number(productDraft.stock) || 0
+                                  )
+                                )
+                              )
+                        }
                         className={`font-mono-data mt-1.5 w-full rounded-lg border px-3 py-2 text-xs opacity-75 ${t.input}`}
                       />
                     </div>
@@ -4013,13 +4034,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                     {/* Per-Size Stock Breakdown Editor */}
                     <div className={`sm:col-span-3 rounded-lg border p-3.5 ${t.subCard}`}>
-                      <p className={`text-xs font-semibold ${t.textPrimary}`}>
-                        Хэмжээ тус бүрийн үлдэгдэл
-                      </p>
-                      <p className={`mt-0.5 text-[11px] ${t.textFaint}`}>
-                        0 ширхэгтэй размер дэлгүүр дээр автоматаар «Дууссан» төлөвт шилжинэ.
-                      </p>
-                      <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-6">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <p className={`text-xs font-semibold ${t.textPrimary}`}>
+                            Хэмжээ тус бүрийн үлдэгдэл
+                          </p>
+                          <p className={`mt-0.5 text-[11px] ${t.textFaint}`}>
+                            {productDraft.unlimitedStock
+                              ? 'Тоо хязгааргүй горим идэвхтэй — энэ загвар үргэлж бэлэн харагдана.'
+                              : '0 ширхэгтэй размер дэлгүүр дээр автоматаар «Дууссан» төлөвт шилжинэ.'}
+                          </p>
+                        </div>
+                        <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[rgba(154,146,255,0.28)] bg-[#6F68D8]/10 px-3 py-1.5 text-xs font-medium">
+                          <input
+                            type="checkbox"
+                            checked={productDraft.unlimitedStock}
+                            onChange={(e) =>
+                              setProductDraft((d) => ({
+                                ...d,
+                                unlimitedStock: e.target.checked,
+                              }))
+                            }
+                            className="h-3.5 w-3.5 accent-[#6F68D8]"
+                          />
+                          <InfinityIcon className={`h-3.5 w-3.5 ${t.accentText}`} aria-hidden="true" />
+                          <span className={t.textPrimary}>Тоо хязгааргүй</span>
+                        </label>
+                      </div>
+                      <div
+                        className={`mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-6 ${
+                          productDraft.unlimitedStock ? 'pointer-events-none opacity-40' : ''
+                        }`}
+                      >
                         {(productDraft.sizesText
                           .split(',')
                           .map((s) => s.trim())
@@ -4044,6 +4090,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               type="number"
                               min="0"
                               max="100000"
+                              disabled={productDraft.unlimitedStock}
                               value={productDraft.sizeStock[sz] ?? 0}
                               onChange={(e) => {
                                 const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
@@ -4436,7 +4483,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                       )}
                     </div>
-                    <div className="sm:col-span-2">
+                    <div className="sm:col-span-3">
                       <label htmlFor="pd-fabric" className={`block text-xs font-medium ${t.textMuted}`}>
                         Даавуу ба бүтэц
                       </label>
@@ -4446,20 +4493,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         value={productDraft.fabricSpec}
                         onChange={(e) =>
                           setProductDraft((d) => ({ ...d, fabricSpec: e.target.value }))
-                        }
-                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="pd-drop" className={`block text-xs font-medium ${t.textMuted}`}>
-                        Цувралын шошго
-                      </label>
-                      <input
-                        id="pd-drop"
-                        type="text"
-                        value={productDraft.dropTag}
-                        onChange={(e) =>
-                          setProductDraft((d) => ({ ...d, dropTag: e.target.value }))
                         }
                         className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
                       />
@@ -4523,6 +4556,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </div>
                     <div className="sm:col-span-3">
+                      <div className={`rounded-lg border p-3.5 ${t.subCard}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label
+                            htmlFor="pd-restock-at"
+                            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${t.textPrimary}`}
+                          >
+                            <Clock className={`h-3.5 w-3.5 ${t.accentText}`} aria-hidden="true" />
+                            <span>Дахин нөөцлөгдөх цаг (Дууссан үеийн тоолуур)</span>
+                          </label>
+                          {productDraft.restockAt && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setProductDraft((d) => ({ ...d, restockAt: '' }))
+                              }
+                              className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                            >
+                              Цэвэрлэх
+                            </button>
+                          )}
+                        </div>
+                        <div className="mt-2 grid grid-cols-1 items-center gap-3 sm:grid-cols-2">
+                          <input
+                            id="pd-restock-at"
+                            type="datetime-local"
+                            value={productDraft.restockAt}
+                            onChange={(e) =>
+                              setProductDraft((d) => ({ ...d, restockAt: e.target.value }))
+                            }
+                            className={`font-mono-data w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                          />
+                          <p className={`text-[11px] leading-relaxed ${t.textMuted}`}>
+                            {productDraft.restockAt
+                              ? 'Үлдэгдэл дууссан үед дэлгүүр дээр энэ цаг хүртэл тоолуур (countdown) харагдана.'
+                              : 'Сонгоогүй бол дууссан үед тоолуур гарахгүй.'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="sm:col-span-3">
                       <label htmlFor="pd-desc" className={`block text-xs font-medium ${t.textMuted}`}>
                         Дэлгэрэнгүй тайлбар текст
                       </label>
@@ -4560,7 +4633,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           }
                           className="h-4 w-4 accent-[#6F68D8]"
                         />
-                        <span className={t.textPrimary}>Нүүр хуудасны «Онцлох» хэсэгт гаргах (дээд тал нь 3)</span>
+                        <span className={t.textPrimary}>Нүүр хуудасны «Онцлох» хэсэгт гаргах</span>
                       </label>
                     </div>
                     <div className="flex items-center gap-2">
@@ -4670,50 +4743,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 )}
                               </div>
                               <p className={`font-mono-data text-[11px] ${t.textMuted}`}>
-                                {product.sku} · Нийт {totalStock}ш
+                                {product.sku} · {product.unlimitedStock ? 'Тоо хязгааргүй (∞)' : `Нийт ${totalStock}ш`}
                               </p>
                             </div>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            {sizes.map((sz) => {
-                              const qty = getSizeStock(product, sz);
-                              const cellColor =
-                                qty <= 0
-                                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                                  : qty <= 3
-                                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-                                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200';
-                              return (
-                                <div
-                                  key={sz}
-                                  className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs ${cellColor}`}
-                                >
-                                  <span className="font-mono-data font-semibold">{sz}</span>
-                                  <button
-                                    type="button"
-                                    disabled={busyAction || qty <= 0}
-                                    onClick={() => void handleQuickSizeStockDelta(product, sz, -1)}
-                                    aria-label={`${product.name} ${sz} хасах 1`}
-                                    className="rounded p-0.5 hover:bg-black/15 disabled:opacity-30 cursor-pointer"
+                            {product.unlimitedStock ? (
+                              <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-200">
+                                <InfinityIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Хязгааргүй захиалга</span>
+                              </span>
+                            ) : (
+                              sizes.map((sz) => {
+                                const qty = getSizeStock(product, sz);
+                                const cellColor =
+                                  qty <= 0
+                                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                                    : qty <= 3
+                                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                                    : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200';
+                                return (
+                                  <div
+                                    key={sz}
+                                    className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs ${cellColor}`}
                                   >
-                                    <Minus className="h-3 w-3" aria-hidden="true" />
-                                  </button>
-                                  <span className="font-mono-data min-w-[20px] text-center font-bold">
-                                    {qty}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={busyAction}
-                                    onClick={() => void handleQuickSizeStockDelta(product, sz, 1)}
-                                    aria-label={`${product.name} ${sz} нэмэх 1`}
-                                    className="rounded p-0.5 hover:bg-black/15 disabled:opacity-30 cursor-pointer"
-                                  >
-                                    <Plus className="h-3 w-3" aria-hidden="true" />
-                                  </button>
-                                </div>
-                              );
-                            })}
+                                    <span className="font-mono-data font-semibold">{sz}</span>
+                                    <button
+                                      type="button"
+                                      disabled={busyAction || qty <= 0}
+                                      onClick={() => void handleQuickSizeStockDelta(product, sz, -1)}
+                                      aria-label={`${product.name} ${sz} хасах 1`}
+                                      className="rounded p-0.5 hover:bg-black/15 disabled:opacity-30 cursor-pointer"
+                                    >
+                                      <Minus className="h-3 w-3" aria-hidden="true" />
+                                    </button>
+                                    <span className="font-mono-data min-w-[20px] text-center font-bold">
+                                      {qty}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() => void handleQuickSizeStockDelta(product, sz, 1)}
+                                      aria-label={`${product.name} ${sz} нэмэх 1`}
+                                      className="rounded p-0.5 hover:bg-black/15 disabled:opacity-30 cursor-pointer"
+                                    >
+                                      <Plus className="h-3 w-3" aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                );
+                              })
+                            )}
 
                             <button
                               type="button"
@@ -4898,57 +4978,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             })()}
                           </td>
                           <td className="px-4 py-3 text-right">
-                            <div className="flex flex-col items-end gap-1">
-                              <div className="flex items-center gap-1.5">
-                                {totalStock <= 0 ? (
-                                  <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-400">
-                                    Дууссан
-                                  </span>
-                                ) : isLow ? (
-                                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400">
-                                    Бага үлдэгдэл
-                                  </span>
-                                ) : null}
-                                <span className={`font-mono-data font-semibold ${t.textPrimary}`}>
-                                  {totalStock}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap justify-end gap-1">
-                                {product.sizes.map((sz) => {
-                                  const qty = getSizeStock(product, sz);
-                                  return (
-                                    <span
-                                      key={sz}
-                                      className={`font-mono-data rounded px-1.5 py-0.5 text-[10px] ${
-                                        qty <= 0
-                                          ? 'bg-rose-500/15 text-rose-400'
-                                          : qty <= 3
-                                          ? 'bg-amber-500/15 text-amber-400'
-                                          : 'bg-white/5 text-[#9BA2B8]'
-                                      }`}
-                                    >
-                                      {sz}:{qty}
+                            {product.unlimitedStock ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-indigo-500/20 px-2 py-1 text-[11px] font-semibold text-indigo-200">
+                                <InfinityIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Хязгааргүй</span>
+                              </span>
+                            ) : (
+                              <div className="flex flex-col items-end gap-1">
+                                <div className="flex items-center gap-1.5">
+                                  {totalStock <= 0 ? (
+                                    <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-400">
+                                      Дууссан
                                     </span>
-                                  );
-                                })}
+                                  ) : isLow ? (
+                                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400">
+                                      Бага үлдэгдэл
+                                    </span>
+                                  ) : null}
+                                  <span className={`font-mono-data font-semibold ${t.textPrimary}`}>
+                                    {totalStock}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap justify-end gap-1">
+                                  {product.sizes.map((sz) => {
+                                    const qty = getSizeStock(product, sz);
+                                    return (
+                                      <span
+                                        key={sz}
+                                        className={`font-mono-data rounded px-1.5 py-0.5 text-[10px] ${
+                                          qty <= 0
+                                            ? 'bg-rose-500/15 text-rose-400'
+                                            : qty <= 3
+                                            ? 'bg-amber-500/15 text-amber-400'
+                                            : 'bg-white/5 text-[#9BA2B8]'
+                                        }`}
+                                      >
+                                        {sz}:{qty}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
                               </div>
-                            </div>
+                            )}
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                disabled={busyAction}
+                                disabled={busyAction || Boolean(product.unlimitedStock)}
                                 onClick={() => void handleQuickStockDelta(product, -1)}
-                                className={`rounded-md px-2 py-1 text-[11px] cursor-pointer ${t.btnSecondary}`}
+                                className={`rounded-md px-2 py-1 text-[11px] disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
                               >
                                 -1
                               </button>
                               <button
                                 type="button"
-                                disabled={busyAction}
+                                disabled={busyAction || Boolean(product.unlimitedStock)}
                                 onClick={() => void handleQuickStockDelta(product, 5)}
-                                className={`rounded-md px-2 py-1 text-[11px] cursor-pointer ${t.btnSecondary}`}
+                                className={`rounded-md px-2 py-1 text-[11px] disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
                               >
                                 +5
                               </button>
@@ -5015,6 +5102,196 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </table>
               </div>
               )}
+            </div>
+          )}
+
+          {/* CATEGORIES MANAGER TAB */}
+          {activeTab === 'categories' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className={`text-base font-semibold ${t.textPrimary}`}>
+                    Барааны ангилал удирдах
+                  </h2>
+                  <p className={`mt-1 text-xs ${t.textMuted}`}>
+                    Дэлгүүрийн шүүлтүүрт харагдах ангиллуудыг (Хүүди, Куртка, Футболк гэх мэт) нэмэх,
+                    нэр өөрчлөх, дараалал солих болон устгах боломжтой.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() =>
+                    void persistCategories(categoriesForm, 'Ангиллын өөрчлөлт хадгалагдлаа.')
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Өөрчлөлт хадгалах</span>
+                </button>
+              </div>
+
+              <div className={`space-y-4 rounded-xl border p-5 ${t.card}`}>
+                <div>
+                  <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                    Шинэ ангилал нэмэх
+                  </h3>
+                  <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                    Өөрөө нэр бичиж нэмэх эсвэл доорх бэлэн ангиллуудаас нэг товшилтоор нэмээрэй.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={newCategoryLabel}
+                    onChange={(e) => setNewCategoryLabel(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleAddCategory();
+                      }
+                    }}
+                    placeholder="Шинэ ангиллын нэр (жишээ: Хүүди, Куртка, Малгай)..."
+                    className={`min-w-[220px] flex-1 rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                  />
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => void handleAddCategory()}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Нэмэх</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className={`text-[11px] ${t.textFaint}`}>Түгээмэл сонголт:</span>
+                  {(
+                    [
+                      ['Hoodies', 'Хүүди'],
+                      ['Outerwear', 'Куртка'],
+                      ['Tees', 'Футболк'],
+                      ['Bottoms', 'Өмд'],
+                      ['Headwear', 'Малгай'],
+                      ['Bags', 'Цүнх'],
+                      ['Accessories', 'Аксессуар'],
+                    ] as const
+                  ).map(([presetId, presetLabel]) => {
+                    const exists = categoriesForm.some(
+                      (c) =>
+                        c.id.toLowerCase() === presetId.toLowerCase() ||
+                        c.label.toLowerCase() === presetLabel.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={presetId}
+                        type="button"
+                        disabled={busyAction || exists || categoriesForm.length >= 20}
+                        onClick={() => void handleQuickAddCategory(presetId, presetLabel)}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${t.btnSecondary}`}
+                      >
+                        <Plus className="h-3 w-3" aria-hidden="true" />
+                        <span>{presetLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className={`space-y-4 rounded-xl border p-5 ${t.card}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                    Одоо байгаа ангиллууд ({categoriesForm.length}/20)
+                  </h3>
+                  <span className={`text-[11px] ${t.textFaint}`}>
+                    Дараалал дэлгүүрт яг энэ чигээрээ харагдана
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {categoriesForm.map((cat, idx) => {
+                    const itemCount = products.filter((p) => p.category === cat.id).length;
+                    return (
+                      <div
+                        key={cat.id}
+                        className={`flex items-center gap-2.5 rounded-lg border p-3 ${t.subCard}`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <input
+                            type="text"
+                            maxLength={60}
+                            aria-label={`${cat.label} ангиллын нэр`}
+                            value={cat.label}
+                            onChange={(e) =>
+                              setCategoriesForm((prev) =>
+                                prev.map((row) =>
+                                  row.id === cat.id ? { ...row, label: e.target.value } : row
+                                )
+                              )
+                            }
+                            className={`w-full rounded border px-2.5 py-1.5 text-xs font-medium ${t.input}`}
+                          />
+                          <div className="mt-1.5 flex items-center justify-between gap-2">
+                            <p className={`text-[10px] ${t.textFaint}`}>
+                              {itemCount} загвар
+                            </p>
+                            {itemCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleSelectTab('inventory');
+                                  setInventorySearch(cat.label);
+                                }}
+                                className={`text-[10px] font-medium hover:underline cursor-pointer ${t.accentText}`}
+                              >
+                                Загварууд үзэх
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <button
+                            type="button"
+                            disabled={busyAction || idx === 0}
+                            onClick={() => void handleMoveCategory(idx, -1)}
+                            aria-label={`${cat.label} дээш зөөх`}
+                            className={`rounded p-1 disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
+                          >
+                            <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction || idx === categoriesForm.length - 1}
+                            onClick={() => void handleMoveCategory(idx, 1)}
+                            aria-label={`${cat.label} доош зөөх`}
+                            className={`rounded p-1 disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
+                          >
+                            <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => void handleRemoveCategory(cat.id)}
+                          aria-label={`${cat.label} ангилал устгах`}
+                          className="rounded-md border border-rose-500/30 p-1.5 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {categoriesForm.length === 0 && (
+                    <p className={`py-6 text-center text-xs sm:col-span-2 lg:col-span-3 ${t.textMuted}`}>
+                      Одоогоор ангилал алга — дэлгүүрт зөвхөн «Бүгд» шүүлтүүр харагдана. Дээрээс
+                      шинэ ангилал нэмээрэй.
+                    </p>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 

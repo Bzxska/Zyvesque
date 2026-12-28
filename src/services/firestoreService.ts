@@ -45,6 +45,7 @@ import {
   calculateOrderSummary,
   computeTotalStockFromSizes,
   generateOrderNumber,
+  resolveProductCardDisplay,
   resolveStoreSizeCharts,
   sanitizeCustomSizeChart,
   sanitizeCustomTexts,
@@ -212,6 +213,7 @@ export function subscribeProducts(
           sizes,
           stock: totalStock,
           sizeStock,
+          unlimitedStock: Boolean(data.unlimitedStock),
           featured: Boolean(data.featured ?? false),
           displayOrder: typeof data.displayOrder === 'number' ? data.displayOrder : undefined,
           dropTag: data.dropTag
@@ -222,6 +224,10 @@ export function subscribeProducts(
           releaseAt:
             typeof data.releaseAt === 'string' && data.releaseAt.trim()
               ? data.releaseAt.trim().slice(0, 40)
+              : undefined,
+          restockAt:
+            typeof data.restockAt === 'string' && data.restockAt.trim()
+              ? data.restockAt.trim().slice(0, 40)
               : undefined,
           imageUrl: typeof data.imageUrl === 'string' && data.imageUrl.trim() ? data.imageUrl : undefined,
           galleryUrls: Array.isArray(data.galleryUrls)
@@ -347,6 +353,14 @@ export function subscribeStoreConfig(
             typeof data.orderExpiryMinutes === 'number' && Number.isFinite(data.orderExpiryMinutes)
               ? Math.min(1440, Math.max(0, Math.floor(data.orderExpiryMinutes)))
               : DEFAULT_STORE_CONFIG.orderExpiryMinutes ?? 30,
+          frontPageProductLimit:
+            typeof data.frontPageProductLimit === 'number' &&
+            Number.isFinite(data.frontPageProductLimit)
+              ? Math.min(200, Math.max(0, Math.floor(data.frontPageProductLimit)))
+              : 0,
+          productCardDisplay: resolveProductCardDisplay({
+            productCardDisplay: data.productCardDisplay as StoreConfig['productCardDisplay'],
+          }),
           categories: parseCategoriesArray(data.categories),
           promoCodes: parsePromoCodesArray(data.promoCodes) ?? [],
           sizeCharts: resolveStoreSizeCharts({
@@ -704,6 +718,10 @@ export async function createBankTransferOrder(params: {
           throw new Error(`«${productName}» хараахан нээгдээгүй байна.`);
         }
 
+        if (Boolean(pData.unlimitedStock)) {
+          continue;
+        }
+
         const rawSizeStock = parseSizeStockMap(pData.sizeStock);
         const totalRequestedForProduct = lines.reduce((sum, l) => sum + l.qty, 0);
 
@@ -890,6 +908,7 @@ export async function updateOrderStatusAdmin(params: {
           if (!pSnap.exists()) continue;
 
           const pData = pSnap.data();
+          if (Boolean(pData.unlimitedStock)) continue;
           const adjustments = grouped.get(pid) ?? [];
           const rawSizeStock = parseSizeStockMap(pData.sizeStock);
 
@@ -1045,6 +1064,7 @@ export async function expireOverdueOrdersAdmin(
             const pSnap = productSnaps[i];
             if (!pSnap.exists()) continue;
             const pData = pSnap.data();
+            if (Boolean(pData.unlimitedStock)) continue;
             const adjustments = grouped.get(pid) ?? [];
             const rawSizeStock = parseSizeStockMap(pData.sizeStock);
 
@@ -1480,6 +1500,7 @@ function buildBaseProductFields(product: Product): Record<string, unknown> {
     garmentType: product.garmentType,
     sizes: cleanSizes,
     stock: totalStock,
+    unlimitedStock: Boolean(product.unlimitedStock),
     featured: Boolean(product.featured),
     active: Boolean(product.active),
   };
@@ -1500,6 +1521,9 @@ function buildCreateProductPayload(product: Product): Record<string, unknown> {
   }
   if (product.releaseAt?.trim() && Number.isFinite(Date.parse(product.releaseAt.trim()))) {
     payload.releaseAt = truncateForBlueprint(product.releaseAt.trim(), 40);
+  }
+  if (product.restockAt?.trim() && Number.isFinite(Date.parse(product.restockAt.trim()))) {
+    payload.restockAt = truncateForBlueprint(product.restockAt.trim(), 40);
   }
   if (product.imageUrl?.trim()) {
     payload.imageUrl = truncateForBlueprint(product.imageUrl, 450000);
@@ -1540,6 +1564,11 @@ function buildUpdateProductPayload(
     payload.releaseAt = truncateForBlueprint(product.releaseAt.trim(), 40);
   } else {
     payload.releaseAt = deleteField();
+  }
+  if (product.restockAt?.trim() && Number.isFinite(Date.parse(product.restockAt.trim()))) {
+    payload.restockAt = truncateForBlueprint(product.restockAt.trim(), 40);
+  } else {
+    payload.restockAt = deleteField();
   }
   if (product.imageUrl?.trim()) {
     payload.imageUrl = truncateForBlueprint(product.imageUrl, 450000);
@@ -1639,6 +1668,12 @@ export async function updateStoreConfigAdmin(config: StoreConfig): Promise<void>
       typeof config.orderExpiryMinutes === 'number' && Number.isFinite(config.orderExpiryMinutes)
         ? Math.min(1440, Math.max(0, Math.floor(config.orderExpiryMinutes)))
         : 30,
+    frontPageProductLimit:
+      typeof config.frontPageProductLimit === 'number' &&
+      Number.isFinite(config.frontPageProductLimit)
+        ? Math.min(200, Math.max(0, Math.floor(config.frontPageProductLimit)))
+        : 0,
+    productCardDisplay: resolveProductCardDisplay(config),
     updatedAt: serverTimestamp(),
   };
 

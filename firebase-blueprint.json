@@ -94,6 +94,16 @@
           "maxLength": 40,
           "description": "Optional ISO-8601 scheduled release timestamp when the drop item automatically unlocks on the storefront."
         },
+        "unlimitedStock": {
+          "type": "boolean",
+          "description": "When true, the garment has no piece limit and bypasses stock caps and deductions."
+        },
+        "restockAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Optional ISO-8601 restock timestamp displayed as a live countdown when the product is out of stock."
+        },
         "active": {
           "type": "boolean",
           "description": "Whether the product is live on the storefront."
@@ -342,6 +352,14 @@
         "orderExpiryMinutes": {
           "type": "number",
           "description": "Minutes before an unverified bank transfer order automatically expires and releases reserved stock (0 disables auto-expiry)."
+        },
+        "frontPageProductLimit": {
+          "type": "number",
+          "description": "Maximum number of products shown on the front page (0 displays all active released products without limit)."
+        },
+        "productCardDisplay": {
+          "type": "object",
+          "description": "Visibility toggles for product card metadata (category, fabricSpec, price, stock, add button)."
         },
         "categories": {
           "type": "array",

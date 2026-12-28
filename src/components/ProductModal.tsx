@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Minus, Plus, Ruler, X } from 'lucide-react';
+import { Clock, Minus, Plus, Ruler, X } from 'lucide-react';
 import type { Product, SiteContent, StoreCategory, StoreConfig } from '../types/store';
 import {
+  computeDropCountdown,
   formatCurrency,
+  formatRestockCountdown,
   getCategoryLabel,
   getFirstAvailableSize,
   getSizeStock,
@@ -83,15 +85,28 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     }
   }, [product, matchedRecSize]);
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!product || !isProductOutOfStock(product) || !product.restockAt) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [product]);
+
   if (!product) return null;
 
+  const isUnlimited = Boolean(product.unlimitedStock);
   const activeSize = product.sizes.includes(selectedSize)
     ? selectedSize
     : getFirstAvailableSize(product);
-  const activeSizeStock = getSizeStock(product, activeSize);
+  const activeSizeStock = isUnlimited ? 100 : getSizeStock(product, activeSize);
   const safeQty = activeSizeStock > 0 ? Math.min(Math.max(1, quantity), activeSizeStock) : 1;
   const totalStock = getTotalProductStock(product);
   const outOfStock = isProductOutOfStock(product);
+  const restockCountdown =
+    outOfStock && product.restockAt ? computeDropCountdown(product.restockAt, nowMs) : null;
+  const showRestockTimer = Boolean(restockCountdown?.valid && !restockCountdown.expired);
   const activePhotoUrl = photos[activePhotoIndex] ?? photos[0];
 
   return (
@@ -182,12 +197,6 @@ export const ProductModal: React.FC<ProductModalProps> = ({
           <div>
             <div className="flex items-center gap-2 text-xs text-[#9B9BC2]">
               <span>{getCategoryLabel(product.category, siteContent, categories)}</span>
-              {product.dropTag && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[#A9A0FF]">{product.dropTag}</span>
-                </>
-              )}
             </div>
             <h2 id="pdp-title" className="font-display mt-2 text-2xl font-semibold text-[#F2F0FA]">
               {product.name}
@@ -207,8 +216,16 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 <p className="font-mono-data mt-1 font-medium text-[#F2F0FA]">
                   {outOfStock
                     ? siteContent.productOutOfStockLabel
+                    : isUnlimited
+                    ? 'Хязгааргүй (Захиалгаар хийнэ)'
                     : `${activeSize}: ${activeSizeStock} ш (Нийт ${totalStock} ${siteContent.productStockLeftSuffix})`}
                 </p>
+                {showRestockTimer && restockCountdown && (
+                  <p className="mt-1.5 inline-flex items-center gap-1.5 rounded border border-[rgba(132,124,250,0.3)] bg-[#110F2E]/90 px-2 py-0.5 font-mono-data text-[11px] font-semibold text-[#C6C0FF]">
+                    <Clock className="h-3 w-3 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
+                    <span>Дахин нөөцлөх: {formatRestockCountdown(restockCountdown)}</span>
+                  </p>
+                )}
               </div>
             </div>
 
@@ -240,8 +257,10 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 {product.sizes.map((size) => {
                   const selected = activeSize === size;
                   const sizeQty = getSizeStock(product, size);
-                  const sizeEmpty = sizeQty <= 0;
-                  const hasPerSize = Boolean(product.sizeStock && Object.keys(product.sizeStock).length > 0);
+                  const sizeEmpty = !isUnlimited && sizeQty <= 0;
+                  const hasPerSize =
+                    !isUnlimited &&
+                    Boolean(product.sizeStock && Object.keys(product.sizeStock).length > 0);
                   return (
                     <button
                       key={size}
@@ -325,7 +344,9 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               <div>
                 <p className="text-xs font-medium text-[#F2F0FA]">Тоо ширхэг</p>
                 <p className="font-mono-data text-[11px] text-[#9B9BC2]">
-                  {activeSizeStock > 0
+                  {isUnlimited
+                    ? `${activeSize} размер · Тоо хязгааргүй`
+                    : activeSizeStock > 0
                     ? `${activeSize} размер: ${activeSizeStock}ш бэлэн`
                     : `${activeSize} размер дууссан`}
                 </p>

@@ -50,10 +50,12 @@ export interface Product {
   sizes: string[];
   stock: number;
   sizeStock?: Record<string, number>;
+  unlimitedStock?: boolean;
   featured?: boolean;
   displayOrder?: number;
   dropTag?: string;
   releaseAt?: string;
+  restockAt?: string;
   imageUrl?: string;
   galleryUrls?: string[];
   customSizeChart?: ProductCustomSizeChart;
@@ -344,6 +346,14 @@ export interface SiteContent {
   dropBannerExpiredText: string;
 }
 
+export interface ProductCardDisplay {
+  showCategory: boolean;
+  showFabricSpec: boolean;
+  showPrice: boolean;
+  showStock: boolean;
+  showAddButton: boolean;
+}
+
 export interface StoreConfig {
   bankName: string;
   accountHolder: string;
@@ -353,6 +363,8 @@ export interface StoreConfig {
   freeShippingThreshold: number;
   flatShippingFee: number;
   orderExpiryMinutes?: number;
+  frontPageProductLimit?: number;
+  productCardDisplay?: Partial<ProductCardDisplay>;
   categories?: StoreCategory[];
   promoCodes?: PromoCode[];
   sizeCharts?: StoreSizeCharts;

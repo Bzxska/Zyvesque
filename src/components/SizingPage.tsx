@@ -119,9 +119,12 @@ export const SizingPage: React.FC<SizingPageProps> = ({
         : undefined)
     : undefined;
 
+  const isUnlimitedStock = Boolean(selectedProduct?.unlimitedStock);
   const recommendedStock =
     selectedProduct && !productMatch.outOfRange
-      ? getSizeStock(selectedProduct, productMatch.recommendedSize)
+      ? isUnlimitedStock
+        ? 100
+        : getSizeStock(selectedProduct, productMatch.recommendedSize)
       : 0;
 
   useEffect(() => {
@@ -437,7 +440,9 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                 {selectedProduct && (
                   <p className="mt-2 font-mono-data text-[11px] text-[#A9A0FF]">
                     Боломжит сонголт: {selectedProduct.sizes.join(' · ')}
-                    {recommendedStock > 0
+                    {isUnlimitedStock
+                      ? ` · ${productMatch.recommendedSize}: Хязгааргүй`
+                      : recommendedStock > 0
                       ? ` · ${productMatch.recommendedSize}: ${recommendedStock}ш бэлэн`
                       : ` · ${productMatch.recommendedSize} хэмжээ дууссан`}
                   </p>
@@ -521,7 +526,7 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                 <span className="text-xs font-medium text-[#F2F0FA]">
                   Тоо ширхэг{' '}
                   <span className="font-mono-data text-[11px] text-[#9B9BC2]">
-                    (бэлэн: {recommendedStock}ш)
+                    ({isUnlimitedStock ? 'Хязгааргүй' : `бэлэн: ${recommendedStock}ш`})
                   </span>
                 </span>
                 <div className="inline-flex items-center rounded border border-[rgba(132,124,250,0.24)] bg-[#050512]">

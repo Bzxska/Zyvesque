@@ -875,17 +875,21 @@ export function getTotalProductStock(
 }
 
 export function isProductOutOfStock(
-  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock'>
+  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock' | 'unlimitedStock'>
 ): boolean {
+  if (product.unlimitedStock) return false;
   const sizes = product.sizes.length > 0 ? product.sizes : ['OS'];
   return getTotalProductStock(product) <= 0 || sizes.every((s) => getSizeStock(product, s) <= 0);
 }
 
 export function getFirstAvailableSize(
-  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock'>,
+  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock' | 'unlimitedStock'>,
   preferredSize?: string
 ): string {
   const sizes = product.sizes.length > 0 ? product.sizes : ['M'];
+  if (product.unlimitedStock) {
+    return preferredSize && sizes.includes(preferredSize) ? preferredSize : sizes[0] ?? 'M';
+  }
   if (preferredSize && sizes.includes(preferredSize) && getSizeStock(product, preferredSize) > 0) {
     return preferredSize;
   }
@@ -894,9 +898,10 @@ export function getFirstAvailableSize(
 }
 
 export function getLowStockSizes(
-  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock'>,
+  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock' | 'unlimitedStock'>,
   threshold = 3
 ): Array<{ size: string; stock: number }> {
+  if (product.unlimitedStock) return [];
   if (!product.sizeStock || Object.keys(product.sizeStock).length === 0) return [];
   return product.sizes
     .map((s) => ({ size: s, stock: getSizeStock(product, s) }))
@@ -904,9 +909,10 @@ export function getLowStockSizes(
 }
 
 export function hasLowStockWarning(
-  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock'>,
+  product: Pick<Product, 'stock' | 'sizes' | 'sizeStock' | 'unlimitedStock'>,
   threshold = 3
 ): boolean {
+  if (product.unlimitedStock) return false;
   if (getTotalProductStock(product) <= threshold) return true;
   if (product.sizeStock && Object.keys(product.sizeStock).length > 0) {
     return product.sizes.some((s) => getSizeStock(product, s) <= threshold);
@@ -989,6 +995,35 @@ export function sortProductsByOption(
   });
 }
 
+export const DEFAULT_PRODUCT_CARD_DISPLAY = {
+  showCategory: true,
+  showFabricSpec: true,
+  showPrice: true,
+  showStock: true,
+  showAddButton: true,
+};
+
+export function resolveProductCardDisplay(
+  config?: { productCardDisplay?: Partial<typeof DEFAULT_PRODUCT_CARD_DISPLAY> } | null
+) {
+  const raw = config?.productCardDisplay;
+  return {
+    showCategory: raw?.showCategory !== false,
+    showFabricSpec: raw?.showFabricSpec !== false,
+    showPrice: raw?.showPrice !== false,
+    showStock: raw?.showStock !== false,
+    showAddButton: raw?.showAddButton !== false,
+  };
+}
+
+export function formatRestockCountdown(parts: DropCountdownParts): string {
+  const pad = (n: number) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
+  if (parts.days > 0) {
+    return `${parts.days}ө ${pad(parts.hours)}:${pad(parts.minutes)}:${pad(parts.seconds)}`;
+  }
+  return `${pad(parts.hours)}:${pad(parts.minutes)}:${pad(parts.seconds)}`;
+}
+
 export function getFeaturedProducts(
   products: Product[],
   count = 3,
@@ -999,7 +1034,9 @@ export function getFeaturedProducts(
   );
   const pinned = activeSorted.filter((p) => Boolean(p.featured));
   const others = activeSorted.filter((p) => !p.featured);
-  return [...pinned, ...others].slice(0, count);
+  const combined = [...pinned, ...others];
+  if (count <= 0) return combined;
+  return combined.slice(0, count);
 }
 
 // =========================================================================
