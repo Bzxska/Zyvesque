@@ -1,12 +1,20 @@
 import type {
   Order,
   Product,
-  PromoCode,
   SiteContent,
   StoreCategory,
+  StoreCollection,
   StoreConfig,
   StoreSizeCharts,
 } from '../types/store';
+
+export const DEFAULT_STORE_COLLECTIONS: StoreCollection[] = [
+  {
+    id: 'col-midnight-collection',
+    name: 'Midnight Collection',
+    active: true,
+  },
+];
 
 export const DEFAULT_STORE_CATEGORIES: StoreCategory[] = [
   { id: 'Outerwear', label: 'Гадуур хувцас' },
@@ -40,18 +48,8 @@ export const DEFAULT_STORE_SIZE_CHARTS: StoreSizeCharts = {
   accessoryNote: 'Ар талын металл түгжээгээр толгойн тойрогт чөлөөтэй тохируулна.',
 };
 
-export const DEFAULT_PROMO_CODES: PromoCode[] = [
-  {
-    code: 'ZYV10',
-    type: 'percent',
-    value: 10,
-    minSubtotal: 100000,
-    active: true,
-  },
-];
-
 export const DEFAULT_SITE_CONTENT: SiteContent = {
-  navCollection: 'Цуглуулга',
+  navCollection: 'Бүх бараа',
   navSizing: 'Хэмжээ',
   navLookbook: 'Захиалах заавар',
   navTracker: 'Захиалга',
@@ -88,22 +86,22 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
   featuredKicker: '01. ZYVESQUE MIDNIGHT COLLECTION · COMING SOON',
   featuredTitle: 'Онцлох',
   featuredScript: 'Гол Загварууд',
-  featuredViewAllLabel: 'Бүх цуглуулгыг үзэх',
+  featuredViewAllLabel: 'Бүх барааг үзэх',
   featuredRemainingPrefix: 'ҮЛДСЭН',
-  featuredRemainingSuffix: 'ЗАГВАРЫГ ЦУГЛУУЛГААС ҮЗЭХ',
+  featuredRemainingSuffix: 'ЗАГВАРЫГ БҮХ БАРААНААС ҮЗЭХ',
 
-  collectionKicker: 'БҮРЭН КАТАЛОГ · MIDNIGHT COLLECTION',
-  collectionTitle: 'Midnight',
-  collectionScript: 'Collection',
+  collectionKicker: 'БҮРЭН КАТАЛОГ · БҮХ ЦУГЛУУЛГА',
+  collectionTitle: 'All',
+  collectionScript: 'Collections',
   collectionSubtitle:
-    '“Born from the silence of midnight, crafted for those who move when the city sleeps.”',
+    'Шинэ болон өмнөх цуглуулгуудын бүх загварыг цуглуулга тус бүрээр нь үзээрэй.',
   collectionBackHomeLabel: 'Нүүр хуудас руу буцах',
   collectionCountPrefix: 'Нийт',
   collectionResultPrefix: 'Илэрц',
-  collectionSearchPlaceholder: 'Загварын нэр, тайлбараар хайх...',
+  collectionSearchPlaceholder: 'Нэр, код, материал, ангиллаар хайх...',
   collectionAllCategoryLabel: 'Бүгд',
-  collectionEmptyTitle: 'Энэ ангилалд тохирох загвар олдсонгүй.',
-  collectionEmptyHint: 'Хайлтын үгээ арилгах эсвэл Бүгд төлөв рүү буцаана уу.',
+  collectionEmptyTitle: 'Энэ шүүлтүүрт тохирох загвар олдсонгүй.',
+  collectionEmptyHint: 'Шүүлтүүрээ суллах эсвэл хайлтын үгээ цэвэрлэж дахин үзнэ үү.',
   collectionClearFilterBtn: 'Шүүлтүүр цэвэрлэх',
   categoryOuterwearLabel: 'Гадуур хувцас',
   categoryHoodiesLabel: 'Хүүди',
@@ -244,7 +242,7 @@ export const DEFAULT_STORE_CONFIG: StoreConfig = {
   flatShippingFee: 10000,
   orderExpiryMinutes: 30,
   categories: DEFAULT_STORE_CATEGORIES,
-  promoCodes: DEFAULT_PROMO_CODES,
+  collections: DEFAULT_STORE_COLLECTIONS,
   sizeCharts: DEFAULT_STORE_SIZE_CHARTS,
   siteContent: DEFAULT_SITE_CONTENT,
 };

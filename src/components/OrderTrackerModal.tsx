@@ -442,18 +442,9 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
                       <span>
                         {order.customerName} · {order.itemsCount} ширхэг · {order.senderBankName}
                       </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {order.promoCode &&
-                          typeof order.discountAmount === 'number' &&
-                          order.discountAmount > 0 && (
-                            <span className="font-mono-data rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">
-                              {order.promoCode} (-{formatCurrency(order.discountAmount)})
-                            </span>
-                          )}
-                        <span className="font-mono-data font-semibold text-[#F2F0FA]">
-                          {formatCurrency(order.total)}
-                        </span>
-                      </div>
+                      <span className="font-mono-data font-semibold text-[#F2F0FA]">
+                        {formatCurrency(order.total)}
+                      </span>
                     </div>
                     {order.status === 'pending_verification' &&
                       order.paymentExpiresAt &&

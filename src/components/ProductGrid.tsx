@@ -131,17 +131,22 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
         </div>
       ) : (
         <div className="mt-8 grid grid-cols-2 gap-3 sm:gap-5 md:gap-6 lg:grid-cols-3">
-          {featuredProducts.map((product) => {
+          {featuredProducts.map((product, index) => {
             const totalStock = getTotalProductStock(product);
             const outOfStock = isProductOutOfStock(product);
             const isUnlimited = Boolean(product.unlimitedStock);
             const restockCountdown =
               outOfStock && product.restockAt ? computeDropCountdown(product.restockAt, nowMs) : null;
             const showRestockTimer = Boolean(restockCountdown?.valid && !restockCountdown.expired);
+            const centerLastOfThree = featuredProducts.length === 3 && index === 2;
             return (
               <article
                 key={product.id}
-                className="cosmic-glass group flex flex-col overflow-hidden rounded-md border border-[rgba(132,124,250,0.22)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[rgba(148,140,255,0.48)] hover:shadow-[0_12px_32px_rgba(74,58,240,0.22)]"
+                className={`cosmic-glass group flex flex-col overflow-hidden rounded-md border border-[rgba(132,124,250,0.22)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[rgba(148,140,255,0.48)] hover:shadow-[0_12px_32px_rgba(74,58,240,0.22)] ${
+                  centerLastOfThree
+                    ? 'col-span-2 mx-auto w-[calc(50%-0.375rem)] sm:w-[calc(50%-0.625rem)] md:w-[calc(50%-0.75rem)] lg:col-span-1 lg:mx-0 lg:w-auto'
+                    : ''
+                }`}
               >
                 <button
                   type="button"
@@ -155,6 +160,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
                     imageUrl={product.imageUrl}
                     hoverImageUrl={product.galleryUrls?.[0]}
                     alt={product.name}
+                    eager={index < 2}
                     className="aspect-[6/5] w-full border-b border-[rgba(132,124,250,0.16)] sm:aspect-auto sm:h-56 lg:h-[250px]"
                   />
                 </button>

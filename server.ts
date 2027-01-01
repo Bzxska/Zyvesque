@@ -10,16 +10,6 @@ interface FirebaseAppletConfig {
   firestoreDatabaseId?: string;
 }
 
-interface FirestorePromoCode {
-  code: string;
-  type: 'percent' | 'fixed';
-  value: number;
-  minSubtotal?: number;
-  expiresAt?: string;
-  maxUses?: number;
-  active: boolean;
-}
-
 const BOOTSTRAPPED_ADMIN_EMAILS = [
   'baasankhuu.ma@gmail.com',
   'baasankhuu1470@gmail.com',
@@ -231,35 +221,6 @@ function verifyImageMagicBytes(buf: Buffer, mimeType: 'image/webp' | 'image/jpeg
   return false;
 }
 
-function parsePromoCodes(raw: unknown): FirestorePromoCode[] {
-  if (!Array.isArray(raw)) return [];
-  const out: FirestorePromoCode[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const rec = item as Record<string, unknown>;
-    const code = String(rec.code ?? '')
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9_-]/g, '')
-      .slice(0, 32);
-    if (code.length < 2) continue;
-    out.push({
-      code,
-      type: rec.type === 'fixed' ? 'fixed' : 'percent',
-      value: Math.max(0, Math.round(Number(rec.value) || 0)),
-      minSubtotal:
-        typeof rec.minSubtotal === 'number' && rec.minSubtotal > 0
-          ? Math.round(rec.minSubtotal)
-          : undefined,
-      expiresAt: typeof rec.expiresAt === 'string' && rec.expiresAt.trim() ? rec.expiresAt.trim() : undefined,
-      maxUses:
-        typeof rec.maxUses === 'number' && rec.maxUses >= 1 ? Math.floor(rec.maxUses) : undefined,
-      active: Boolean(rec.active),
-    });
-  }
-  return out;
-}
-
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -275,8 +236,13 @@ async function startServer() {
   app.post('/api/checkout/validate', async (req: Request, res: Response) => {
     try {
       const body = req.body as {
-        items?: Array<{ productId?: unknown; size?: unknown; quantity?: unknown }>;
-        promoCode?: unknown;
+        items?: Array<{
+          productId?: unknown;
+          size?: unknown;
+          quantity?: unknown;
+          bundleId?: unknown;
+          bundleInstanceId?: unknown;
+        }>;
       };
 
       if (!Array.isArray(body?.items) || body.items.length === 0 || body.items.length > 15) {
@@ -284,16 +250,33 @@ async function startServer() {
         return;
       }
 
-      const normalizedInput: Array<{ productId: string; size: string; quantity: number }> = [];
+      const normalizedInput: Array<{
+        productId: string;
+        size: string;
+        quantity: number;
+        bundleId?: string;
+        bundleInstanceId?: string;
+      }> = [];
       let totalRequestedUnits = 0;
 
       for (const rawItem of body.items) {
         const productId = String(rawItem?.productId ?? '').trim();
         const size = String(rawItem?.size ?? '').trim().slice(0, 16);
         const quantity = Math.floor(Number(rawItem?.quantity) || 0);
+        const bundleIdRaw = typeof rawItem?.bundleId === 'string' ? rawItem.bundleId.trim() : '';
+        const bundleInstanceRaw =
+          typeof rawItem?.bundleInstanceId === 'string' ? rawItem.bundleInstanceId.trim() : '';
 
         if (!SAFE_ID_RE.test(productId) || !size || quantity < 1 || quantity > 15) {
           res.status(400).json({ ok: false, error: 'Захиалгын барааны мэдээлэл буруу байна.' });
+          return;
+        }
+        if (bundleIdRaw && !SAFE_ID_RE.test(bundleIdRaw)) {
+          res.status(400).json({ ok: false, error: 'Багц саналын мэдээлэл буруу байна.' });
+          return;
+        }
+        if (bundleInstanceRaw && !SAFE_ID_RE.test(bundleInstanceRaw)) {
+          res.status(400).json({ ok: false, error: 'Багц саналын дугаар буруу байна.' });
           return;
         }
         totalRequestedUnits += quantity;
@@ -301,23 +284,19 @@ async function startServer() {
           res.status(400).json({ ok: false, error: 'Нийт захиалах тоо хязгаараас хэтэрсэн байна.' });
           return;
         }
-        normalizedInput.push({ productId, size, quantity });
+        normalizedInput.push({
+          productId,
+          size,
+          quantity,
+          ...(bundleIdRaw ? { bundleId: bundleIdRaw } : {}),
+          ...(bundleInstanceRaw ? { bundleInstanceId: bundleInstanceRaw } : {}),
+        });
       }
-
-      const cleanPromoCode =
-        typeof body.promoCode === 'string'
-          ? body.promoCode
-              .trim()
-              .toUpperCase()
-              .replace(/[^A-Z0-9_-]/g, '')
-              .slice(0, 32)
-          : '';
 
       const uniqueProductIds = Array.from(new Set(normalizedInput.map((i) => i.productId)));
 
-      const [storeConfigDoc, promoUsageDoc, ...productDocs] = await Promise.all([
+      const [storeConfigDoc, ...productDocs] = await Promise.all([
         fetchFirestoreDoc('storeConfig', 'main'),
-        cleanPromoCode.length >= 2 ? fetchFirestoreDoc('promoUsage', cleanPromoCode) : Promise.resolve(null),
         ...uniqueProductIds.map((pid) => fetchFirestoreDoc('products', pid)),
       ]);
 
@@ -351,7 +330,6 @@ async function startServer() {
         quantity: number;
       }> = [];
 
-      let subtotal = 0;
       let itemsCount = 0;
 
       for (const line of normalizedInput) {
@@ -424,11 +402,116 @@ async function startServer() {
           unitPrice,
           quantity: line.quantity,
         });
-        subtotal += unitPrice * line.quantity;
         itemsCount += line.quantity;
       }
 
-      subtotal = Math.round(subtotal * 100) / 100;
+      // Authoritative bundle pricing verification per bundleInstanceId group
+      const rawBundles = Array.isArray(storeConfigDoc?.bundles) ? storeConfigDoc.bundles : [];
+      const activeBundleMap = new Map<
+        string,
+        { id: string; name: string; bundlePrice: number; items: Array<{ productId: string; quantity: number }> }
+      >();
+      for (const b of rawBundles) {
+        if (!b || typeof b !== 'object') continue;
+        const rec = b as Record<string, unknown>;
+        if (!rec.active) continue;
+        const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+        const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+        const bundlePrice = Math.min(50000000, Math.max(0, Math.round(Number(rec.bundlePrice) || 0)));
+        const items = Array.isArray(rec.items)
+          ? rec.items
+              .map((it) => {
+                if (!it || typeof it !== 'object') return null;
+                const ir = it as Record<string, unknown>;
+                const pid = typeof ir.productId === 'string' ? ir.productId.trim() : '';
+                const qty = Math.min(10, Math.max(1, Math.floor(Number(ir.quantity) || 0)));
+                return pid && qty >= 1 ? { productId: pid, quantity: qty } : null;
+              })
+              .filter((x): x is { productId: string; quantity: number } => x !== null)
+          : [];
+        if (id && name && items.length > 0) {
+          activeBundleMap.set(id, { id, name, bundlePrice, items });
+        }
+      }
+
+      const bundleGroups = new Map<string, { bundleId: string; indices: number[] }>();
+      normalizedInput.forEach((line, idx) => {
+        if (line.bundleId && line.bundleInstanceId) {
+          const existing = bundleGroups.get(line.bundleInstanceId);
+          if (existing) {
+            existing.indices.push(idx);
+          } else {
+            bundleGroups.set(line.bundleInstanceId, { bundleId: line.bundleId, indices: [idx] });
+          }
+        }
+      });
+
+      for (const group of bundleGroups.values()) {
+        const bundleDef = activeBundleMap.get(group.bundleId);
+        if (!bundleDef) {
+          res.status(409).json({
+            ok: false,
+            code: 'BUNDLE_UNAVAILABLE',
+            error: 'Сагсан дахь багц санал одоогоор идэвхгүй эсвэл устгагдсан байна.',
+          });
+          return;
+        }
+        // Verify exact quantities match the bundle definition
+        const expected = new Map<string, number>();
+        for (const reqItem of bundleDef.items) {
+          expected.set(reqItem.productId, (expected.get(reqItem.productId) ?? 0) + reqItem.quantity);
+        }
+        const actual = new Map<string, number>();
+        for (const idx of group.indices) {
+          const line = normalizedInput[idx];
+          if (line.bundleId !== bundleDef.id) {
+            res.status(400).json({ ok: false, error: 'Багц саналын бүрдэл буруу байна.' });
+            return;
+          }
+          actual.set(line.productId, (actual.get(line.productId) ?? 0) + line.quantity);
+        }
+        const matches =
+          expected.size === actual.size &&
+          Array.from(expected.entries()).every(([pid, qty]) => actual.get(pid) === qty);
+        if (!matches) {
+          res.status(409).json({
+            ok: false,
+            code: 'BUNDLE_MISMATCH',
+            error: `«${bundleDef.name}» багцын бүтээгдэхүүнүүд өөрчлөгдсөн тул сагснаас хасаж дахин нэмнэ үү.`,
+          });
+          return;
+        }
+
+        // Allocate authoritative bundlePrice across the group's lines
+        const totalRegular = group.indices.reduce(
+          (sum, idx) => sum + validatedItems[idx].unitPrice * validatedItems[idx].quantity,
+          0
+        );
+        let allocated = 0;
+        group.indices.forEach((itemIdx, pos) => {
+          const item = validatedItems[itemIdx];
+          let lineTotal: number;
+          if (pos === group.indices.length - 1) {
+            lineTotal = Math.max(0, bundleDef.bundlePrice - allocated);
+          } else {
+            const weight =
+              totalRegular > 0
+                ? (item.unitPrice * item.quantity) / totalRegular
+                : 1 / group.indices.length;
+            lineTotal = Math.min(
+              bundleDef.bundlePrice - allocated,
+              Math.round(bundleDef.bundlePrice * weight)
+            );
+            allocated += Math.max(0, lineTotal);
+          }
+          item.unitPrice = Math.round((Math.max(0, lineTotal) / item.quantity) * 100) / 100;
+        });
+      }
+
+      const subtotal =
+        Math.round(
+          validatedItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0) * 100
+        ) / 100;
 
       const freeShippingThreshold = Math.max(
         0,
@@ -441,41 +524,11 @@ async function startServer() {
           ? Math.min(1440, Math.max(0, Math.floor(rawExpiryMin)))
           : 30;
 
-      let discountAmount = 0;
-      let appliedPromoCode: string | undefined;
-      let promoError: string | undefined;
-
-      if (cleanPromoCode.length >= 2) {
-        const promoCodes = parsePromoCodes(storeConfigDoc?.promoCodes);
-        const found = promoCodes.find((p) => p.code === cleanPromoCode);
-        if (!found || !found.active) {
-          promoError = 'Идэвхтэй промо код олдсонгүй.';
-        } else if (found.expiresAt && Number.isFinite(Date.parse(found.expiresAt)) && Date.parse(found.expiresAt) <= serverNowMs) {
-          promoError = 'Энэ промо кодын хугацаа дууссан байна.';
-        } else if (
-          found.maxUses &&
-          Math.max(0, Math.floor(Number(promoUsageDoc?.usedCount) || 0)) >= found.maxUses
-        ) {
-          promoError = 'Энэ промо кодын ашиглах хязгаар дууссан байна.';
-        } else if (found.minSubtotal && subtotal < found.minSubtotal) {
-          promoError = `Энэ код ${found.minSubtotal.toLocaleString('en-US')}₮-с дээш худалдан авалтад үйлчилнэ.`;
-        } else {
-          if (found.type === 'percent') {
-            const pct = Math.min(100, Math.max(0, found.value));
-            discountAmount = Math.round((subtotal * pct) / 100);
-          } else {
-            discountAmount = Math.min(subtotal, Math.max(0, Math.round(found.value)));
-          }
-          appliedPromoCode = found.code;
-        }
-      }
-
-      const discountedSubtotal = Math.max(0, Math.round((subtotal - discountAmount) * 100) / 100);
       const shippingFee =
-        discountedSubtotal <= 0 || discountedSubtotal >= freeShippingThreshold
+        subtotal <= 0 || subtotal >= freeShippingThreshold
           ? 0
           : Math.round(flatShippingFee * 100) / 100;
-      const total = Math.round((discountedSubtotal + shippingFee) * 100) / 100;
+      const total = Math.round((subtotal + shippingFee) * 100) / 100;
 
       const paymentExpiresAt =
         orderExpiryMinutes > 0
@@ -486,8 +539,6 @@ async function startServer() {
         serverNowMs,
         itemsCount,
         subtotal,
-        discountAmount,
-        appliedPromoCode: appliedPromoCode ?? '',
         shippingFee,
         total,
         paymentExpiresAt: paymentExpiresAt ?? '',
@@ -503,9 +554,6 @@ async function startServer() {
         items: validatedItems,
         itemsCount,
         subtotal,
-        discountAmount,
-        ...(appliedPromoCode ? { appliedPromoCode } : {}),
-        ...(promoError ? { promoError } : {}),
         shippingFee,
         total,
         orderExpiryMinutes,

@@ -73,7 +73,7 @@ export const Header: React.FC<HeaderProps> = ({
   const userInitial = (user?.displayName || user?.email || 'U').trim().charAt(0).toUpperCase();
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[rgba(132,124,250,0.2)] bg-[#040410]/78 backdrop-blur-xl">
+    <header className="sticky top-0 z-40 border-b border-[rgba(132,124,250,0.2)] bg-[#040410]/88 backdrop-blur-md md:bg-[#040410]/78 md:backdrop-blur-xl">
       <div className="mx-auto flex h-16 max-w-[1080px] items-center justify-between gap-2 px-4 sm:gap-4 sm:px-6 md:grid md:grid-cols-[1fr_auto_1fr]">
         <a
           href="/"
@@ -177,6 +177,8 @@ export const Header: React.FC<HeaderProps> = ({
                   <img
                     src={user.photoURL}
                     alt={user.displayName || 'Хэрэглэгч'}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="h-6 w-6 rounded-full object-cover ring-1 ring-[#8E82FA]/60"
                   />

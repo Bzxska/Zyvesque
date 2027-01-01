@@ -60,7 +60,7 @@ service cloud.firestore {
         'name', 'sku', 'category', 'price', 'description',
         'fabricSpec', 'motifType', 'garmentType', 'sizes',
         'stock', 'sizeStock', 'featured', 'displayOrder',
-        'dropTag', 'releaseAt', 'unlimitedStock', 'restockAt', 'imageUrl', 'galleryUrls', 'customSizeChart', 'active', 'createdAt', 'updatedAt'
+        'dropTag', 'collectionId', 'releaseAt', 'unlimitedStock', 'restockAt', 'imageUrl', 'galleryUrls', 'customSizeChart', 'active', 'createdAt', 'updatedAt'
       ])
       && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
       && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 40 && data.sku.matches('^[A-Z0-9_\\-]+$')
@@ -76,6 +76,7 @@ service cloud.firestore {
       && (!('featured' in data) || data.featured is bool)
       && (!('displayOrder' in data) || (data.displayOrder is number && data.displayOrder >= 0 && data.displayOrder <= 10000))
       && (!('dropTag' in data) || (data.dropTag is string && data.dropTag.size() <= 40))
+      && (!('collectionId' in data) || (data.collectionId is string && data.collectionId.size() <= 40))
       && (!('releaseAt' in data) || (data.releaseAt is string && data.releaseAt.size() <= 40))
       && (!('unlimitedStock' in data) || data.unlimitedStock is bool)
       && (!('restockAt' in data) || (data.restockAt is string && data.restockAt.size() <= 40))
@@ -155,7 +156,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'bankName', 'accountHolder', 'accountNumber',
         'transferInstructions', 'currency', 'freeShippingThreshold',
-        'flatShippingFee', 'orderExpiryMinutes', 'frontPageProductLimit', 'productCardDisplay', 'categories', 'promoCodes', 'sizeCharts', 'siteContent', 'textOffsets', 'textStyles', 'customTexts', 'updatedAt'
+        'flatShippingFee', 'orderExpiryMinutes', 'frontPageProductLimit', 'productCardDisplay', 'categories', 'collections', 'bundles', 'promoCodes', 'sizeCharts', 'siteContent', 'textOffsets', 'textStyles', 'customTexts', 'updatedAt'
       ])
       && data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 100
       && data.accountHolder is string && data.accountHolder.size() >= 2 && data.accountHolder.size() <= 120
@@ -183,6 +184,42 @@ service cloud.firestore {
             && data.categories[0].keys().hasOnly(['id', 'label'])
             && data.categories[0].id is string && data.categories[0].id.size() >= 1 && data.categories[0].id.size() <= 40
             && data.categories[0].label is string && data.categories[0].label.size() >= 1 && data.categories[0].label.size() <= 60
+          )
+        )
+      ))
+      && (!('collections' in data) || (
+        data.collections is list && data.collections.size() <= 20 && (
+          data.collections.size() == 0 || (
+            data.collections[0] is map
+            && data.collections[0].keys().hasAll(['id', 'name', 'active'])
+            && data.collections[0].keys().hasOnly(['id', 'name', 'kicker', 'subtitle', 'active'])
+            && data.collections[0].id is string && data.collections[0].id.size() >= 2 && data.collections[0].id.size() <= 40
+            && data.collections[0].name is string && data.collections[0].name.size() >= 2 && data.collections[0].name.size() <= 80
+            && (!('kicker' in data.collections[0]) || (data.collections[0].kicker is string && data.collections[0].kicker.size() <= 60))
+            && (!('subtitle' in data.collections[0]) || (data.collections[0].subtitle is string && data.collections[0].subtitle.size() <= 300))
+            && data.collections[0].active is bool
+          )
+        )
+      ))
+      && (!('bundles' in data) || (
+        data.bundles is list && data.bundles.size() <= 20 && (
+          data.bundles.size() == 0 || (
+            data.bundles[0] is map
+            && data.bundles[0].keys().hasAll(['id', 'name', 'bundlePrice', 'items', 'active'])
+            && data.bundles[0].keys().hasOnly(['id', 'name', 'description', 'bundlePrice', 'items', 'imageUrl', 'featured', 'active'])
+            && data.bundles[0].id is string && data.bundles[0].id.size() >= 2 && data.bundles[0].id.size() <= 40
+            && data.bundles[0].name is string && data.bundles[0].name.size() >= 2 && data.bundles[0].name.size() <= 100
+            && (!('description' in data.bundles[0]) || (data.bundles[0].description is string && data.bundles[0].description.size() <= 300))
+            && data.bundles[0].bundlePrice is number && data.bundles[0].bundlePrice >= 0 && data.bundles[0].bundlePrice <= 50000000
+            && data.bundles[0].items is list && data.bundles[0].items.size() >= 1 && data.bundles[0].items.size() <= 8
+            && data.bundles[0].items[0] is map
+            && data.bundles[0].items[0].keys().hasAll(['productId', 'quantity'])
+            && data.bundles[0].items[0].keys().hasOnly(['productId', 'quantity'])
+            && data.bundles[0].items[0].productId is string && data.bundles[0].items[0].productId.size() >= 1 && data.bundles[0].items[0].productId.size() <= 128
+            && data.bundles[0].items[0].quantity is number && data.bundles[0].items[0].quantity >= 1 && data.bundles[0].items[0].quantity <= 10
+            && (!('imageUrl' in data.bundles[0]) || (data.bundles[0].imageUrl is string && data.bundles[0].imageUrl.size() <= 450000))
+            && (!('featured' in data.bundles[0]) || data.bundles[0].featured is bool)
+            && data.bundles[0].active is bool
           )
         )
       ))
@@ -248,13 +285,6 @@ service cloud.firestore {
       && data.total is number && data.total >= 0 && data.total <= 505000000
       && (!('paymentExpiresAt' in data) || (data.paymentExpiresAt is string && data.paymentExpiresAt.size() <= 40))
       && data.createdAt is timestamp
-      && data.updatedAt is timestamp;
-    }
-
-    function isValidPromoUsage(data) {
-      return data.keys().hasAll(['usedCount', 'updatedAt'])
-      && data.keys().hasOnly(['usedCount', 'updatedAt'])
-      && data.usedCount is number && data.usedCount >= 0 && data.usedCount <= 100000
       && data.updatedAt is timestamp;
     }
 
@@ -396,26 +426,6 @@ service cloud.firestore {
           && isAdmin();
         allow delete: if isValidPhoneHash(phoneHash) && isValidId(orderNumber) && isAdmin();
       }
-    }
-
-    match /promoUsage/{promoCode} {
-      allow get: if isValidId(promoCode);
-      allow list: if isAdmin();
-      allow create: if isValidId(promoCode)
-        && isValidPromoUsage(incoming())
-        && incoming().updatedAt == request.time
-        && (isAdmin() || incoming().usedCount == 1);
-      allow update: if isValidId(promoCode)
-        && isValidPromoUsage(incoming())
-        && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            incoming().usedCount == existing().usedCount + 1
-            && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
-          )
-        );
-      allow delete: if isValidId(promoCode) && isAdmin();
     }
 
     match /admins/{adminId} {

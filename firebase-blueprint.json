@@ -75,6 +75,11 @@
           "maxLength": 40,
           "description": "Drop collection label."
         },
+        "collectionId": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional identifier linking the garment to a StoreConfig collection section."
+        },
         "imageUrl": {
           "type": "string",
           "maxLength": 450000,
@@ -365,9 +370,17 @@
           "type": "array",
           "description": "Configurable collection categories (max 20)."
         },
+        "collections": {
+          "type": "array",
+          "description": "Configurable storefront collections rendered as separate sections on the All Collections page (max 20)."
+        },
+        "bundles": {
+          "type": "array",
+          "description": "Configurable fixed-price package deals / product bundles (max 20, each containing 1-8 products)."
+        },
         "promoCodes": {
           "type": "array",
-          "description": "Configurable discount promo codes (max 20) with optional expiresAt ISO timestamp and maxUses limit."
+          "description": "Legacy deprecated discount promo codes kept optional for historical config compatibility."
         },
         "sizeCharts": {
           "type": "object",
@@ -486,23 +499,6 @@
         "updatedAt"
       ]
     },
-    "PromoUsage": {
-      "title": "PromoUsage",
-      "description": "Redemption counter per promo code used to enforce maxUses limits during guest and signed-in checkout.",
-      "type": "object",
-      "properties": {
-        "usedCount": {
-          "type": "number",
-          "description": "Total number of times this promo code has been redeemed."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of the latest redemption or admin reset."
-        }
-      },
-      "required": ["usedCount", "updatedAt"]
-    },
     "ProductCost": {
       "title": "ProductCost",
       "description": "Admin-only private wholesale or production cost per product for profit and margin tracking. Stored separately from public /products documents.",
@@ -541,10 +537,6 @@
     "/phoneOrderStatus/{phoneHash}/orders/{orderNumber}": {
       "schema": { "$ref": "#/entities/OrderStatusLookup" },
       "description": "PII-free order status entries grouped under a SHA-256 hashed phone number for cross-device phone-only order tracking; scoped reads under a valid phoneHash, guest create as pending_verification, admin-only updates and deletes."
-    },
-    "/promoUsage/{promoCode}": {
-      "schema": { "$ref": "#/entities/PromoUsage" },
-      "description": "Live promo code redemption counters; direct get for checkout validation, atomic +1 increment on order checkout, admin list/reset/delete."
     },
     "/storeConfig/{configId}": {
       "schema": { "$ref": "#/entities/StoreConfig" },

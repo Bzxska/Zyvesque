@@ -78,7 +78,7 @@ export const SpaceBackdrop: React.FC = () => {
       <svg
         viewBox="0 0 1440 900"
         preserveAspectRatio="xMidYMid slice"
-        className="absolute inset-0 h-full w-full opacity-55"
+        className="absolute inset-0 h-full w-full opacity-30 sm:opacity-55"
       >
         <defs>
           <linearGradient id="space-orbit-grad" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -172,12 +172,12 @@ export const SpaceBackdrop: React.FC = () => {
         />
       ))}
 
-      {/* Glowing 4-Point Y2K Starbursts */}
+      {/* Glowing 4-Point Y2K Starbursts (desktop/tablet only to keep mobile controls clean) */}
       {Y2K_SPARKLE_STARS.map((spark, idx) => (
         <svg
           key={idx}
           viewBox="0 0 40 40"
-          className={`absolute ${spark.twinkle === 'a' ? 'y2k-twinkle-a' : 'y2k-twinkle-b'}`}
+          className={`absolute hidden sm:block ${spark.twinkle === 'a' ? 'y2k-twinkle-a' : 'y2k-twinkle-b'}`}
           style={{
             left: spark.x,
             top: spark.y,
@@ -214,7 +214,7 @@ export const SpaceBackdrop: React.FC = () => {
       </div>
 
       {/* Subtle Y2K Scanline Sheen */}
-      <div className="y2k-scanlines absolute inset-0 opacity-45" />
+      <div className="y2k-scanlines absolute inset-0 opacity-20 sm:opacity-45" />
     </div>
   );
 };

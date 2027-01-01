@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowUp,
   BarChart3,
+  BookOpen,
   Check,
   CheckCircle2,
   Clock,
@@ -20,16 +21,15 @@ import {
   Infinity as InfinityIcon,
   KeyRound,
   Landmark,
+  Layers,
   List,
   Lock,
   LogOut,
   Minus,
   Move,
   Package,
-  Percent,
   Plus,
   Printer,
-  RotateCcw,
   Search,
   ShieldCheck,
   Star,
@@ -59,13 +59,15 @@ import type {
   Order,
   OrderStatus,
   Product,
+  ProductBundle,
+  ProductBundleItem,
   ProductCardDisplay,
   ProductCategory,
   ProductCostMap,
   ProductCustomSizeChart,
-  PromoCode,
   SiteContent,
   StoreCategory,
+  StoreCollection,
   StoreConfig,
   StoreSizeCharts,
 } from '../types/store';
@@ -78,12 +80,14 @@ import {
   type DateRangePreset,
   type DeletedTextSnapshot,
   type StoreBackupSnapshot,
+  MAX_BUNDLE_ITEMS,
+  MAX_BUNDLES,
+  MAX_COLLECTIONS,
   buildDefaultCustomSizeChartForProduct,
   computeCustomerOrderHistory,
   computeDropCountdown,
   computePeriodComparison,
   computeProfitMetrics,
-  computePromoUsageFromOrders,
   computeRevenueTrendSeries,
   computeSizeDemandStats,
   computeStatusFunnelStats,
@@ -92,10 +96,13 @@ import {
   computeUnitProfit,
   createDeletedFieldSnapshot,
   datetimeLocalInputToIso,
+  evaluateBundle,
   filterOrders,
   formatCurrency,
   formatOrderCountdown,
+  generateBundleId,
   generateCategoryId,
+  generateCollectionId,
   getCategoryLabel,
   getOrderStatusLabel,
   getSizeStock,
@@ -104,21 +111,22 @@ import {
   hasVisibleText,
   isDropBannerActive,
   isProductScheduled,
-  isPromoExpired,
-  isPromoUsageExhausted,
   isoToDatetimeLocalInput,
   mergeSiteContent,
   ordersToCsv,
   resolveProductCardDisplay,
   resolveStoreCategories,
+  resolveStoreCollections,
   resolveStoreSizeCharts,
+  sanitizeBundles,
+  sanitizeCollections,
   sanitizeCustomSizeChart,
   syncSizeStockDraft,
 } from '../utils/storeLogic';
 import { MotifRenderer, ZyvesqueNavbarLogo } from './ChromeMotifs';
 import { SpaceBackdrop } from './SpaceBackdrop';
 
-type AdminTab = 'overview' | 'profit' | 'transfers' | 'inventory' | 'categories' | 'content' | 'bank' | 'access';
+type AdminTab = 'overview' | 'profit' | 'transfers' | 'inventory' | 'categories' | 'collections' | 'bundles' | 'content' | 'bank' | 'access';
 
 interface AdminDashboardProps {
   user: User | null;
@@ -132,7 +140,6 @@ interface AdminDashboardProps {
   storeConfigExistsInDb?: boolean | null;
   previousProjectBackup?: StoreBackupSnapshot | null;
   adminUsers: AdminUserRecord[];
-  promoUsage?: Record<string, number>;
   productCosts?: ProductCostMap;
   onSignInGoogle: () => Promise<User | null>;
   onSignOut: () => Promise<void>;
@@ -154,7 +161,6 @@ interface AdminDashboardProps {
     productCosts?: Record<string, number>;
   }) => Promise<{ productsImported: number; configImported: boolean }>;
   onUpdateStoreConfig: (config: StoreConfig) => Promise<void>;
-  onResetPromoUsage?: (code: string) => Promise<void>;
   onAddAdminUser: (uid: string, email: string, role: 'admin' | 'owner') => Promise<void>;
   onRemoveAdminUser: (uid: string) => Promise<void>;
 }
@@ -175,6 +181,7 @@ interface ProductDraft {
   garmentType: GarmentType;
   motifType: MotifType;
   dropTag: string;
+  collectionId: string;
   releaseAt: string;
   restockAt: string;
   sizesText: string;
@@ -246,6 +253,7 @@ function emptyProductDraft(defaultCategory: ProductCategory = 'Hoodies'): Produc
     garmentType: 'hoodie',
     motifType: 'chain',
     dropTag: '',
+    collectionId: '',
     releaseAt: '',
     restockAt: '',
     sizesText: defaultSizes.join(', '),
@@ -279,6 +287,7 @@ function draftFromProduct(p: Product, costPrice?: number): ProductDraft {
     garmentType: p.garmentType,
     motifType: p.motifType,
     dropTag: p.dropTag ?? '',
+    collectionId: p.collectionId ?? '',
     releaseAt: isoToDatetimeLocalInput(p.releaseAt),
     restockAt: isoToDatetimeLocalInput(p.restockAt),
     sizesText: p.sizes.join(', '),
@@ -305,7 +314,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   storeConfigExistsInDb = null,
   previousProjectBackup = null,
   adminUsers,
-  promoUsage = {},
   productCosts = {},
   onSignInGoogle,
   onSignOut,
@@ -319,7 +327,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onDeleteProduct,
   onImportStoreBackup,
   onUpdateStoreConfig,
-  onResetPromoUsage,
   onAddAdminUser,
   onRemoveAdminUser,
 }) => {
@@ -379,7 +386,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   );
   const [newCategoryLabel, setNewCategoryLabel] = useState('');
 
-  // Bank & Promo Settings Form state
+  // Bank Settings Form state
   const [bankForm, setBankForm] = useState<StoreConfig>(storeConfig);
   const [frontPageLimitDraft, setFrontPageLimitDraft] = useState<string>(() =>
     String(storeConfig.frontPageProductLimit ?? 0)
@@ -388,6 +395,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     resolveProductCardDisplay(storeConfig)
   );
   const [expiryClockMs, setExpiryClockMs] = useState(() => Date.now());
+
+  // Package Deals (Bundles) Manager state
+  const [editingBundleId, setEditingBundleId] = useState<string | null>(null);
+  const [bundleName, setBundleName] = useState('');
+  const [bundleDescription, setBundleDescription] = useState('');
+  const [bundlePrice, setBundlePrice] = useState('');
+  const [bundleItemsDraft, setBundleItemsDraft] = useState<ProductBundleItem[]>([]);
+  const [bundleProductToAdd, setBundleProductToAdd] = useState('');
+  const [bundleImageUrl, setBundleImageUrl] = useState('');
+  const [bundleFeatured, setBundleFeatured] = useState(false);
+  const [bundleActive, setBundleActive] = useState(true);
+  const [uploadingBundleImage, setUploadingBundleImage] = useState(false);
+  const [confirmDeleteBundleId, setConfirmDeleteBundleId] = useState<string | null>(null);
+
+  // Collections Manager state
+  const [editingCollectionId, setEditingCollectionId] = useState<string | null>(null);
+  const [collectionNameDraft, setCollectionNameDraft] = useState('');
+  const [collectionKickerDraft, setCollectionKickerDraft] = useState('');
+  const [collectionSubtitleDraft, setCollectionSubtitleDraft] = useState('');
+  const [collectionActiveDraft, setCollectionActiveDraft] = useState(true);
+  const [confirmDeleteCollectionId, setConfirmDeleteCollectionId] = useState<string | null>(null);
+  const [expandedCollectionId, setExpandedCollectionId] = useState<string | null>(null);
 
   useEffect(() => {
     if (activeTab !== 'transfers') return;
@@ -399,12 +428,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const id = window.setInterval(() => setExpiryClockMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [activeTab, adminOrders]);
-  const [newPromoCode, setNewPromoCode] = useState('');
-  const [newPromoType, setNewPromoType] = useState<'percent' | 'fixed'>('percent');
-  const [newPromoValue, setNewPromoValue] = useState('10');
-  const [newPromoMinSubtotal, setNewPromoMinSubtotal] = useState('100000');
-  const [newPromoExpiresAt, setNewPromoExpiresAt] = useState('');
-  const [newPromoMaxUses, setNewPromoMaxUses] = useState('');
 
   useEffect(() => {
     setContentForm(mergeSiteContent(storeConfig.siteContent));
@@ -511,15 +534,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     () => filterOrders(adminOrders, { status: statusFilter, query: searchQuery }),
     [adminOrders, statusFilter, searchQuery]
   );
-  const mergedPromoUsage = useMemo(() => {
-    const fromOrders = computePromoUsageFromOrders(adminOrders);
-    const merged: Record<string, number> = { ...fromOrders };
-    for (const [k, v] of Object.entries(promoUsage)) {
-      const key = k.trim().toUpperCase();
-      merged[key] = Math.max(merged[key] ?? 0, v);
-    }
-    return merged;
-  }, [adminOrders, promoUsage]);
+  const configuredBundles = useMemo(
+    () => storeConfig.bundles ?? [],
+    [storeConfig.bundles]
+  );
+  const activeBundleCount = useMemo(
+    () => configuredBundles.filter((b) => b.active).length,
+    [configuredBundles]
+  );
+  const configuredCollections = useMemo(
+    () => resolveStoreCollections(storeConfig),
+    [storeConfig]
+  );
+  const activeCollectionCount = useMemo(
+    () => configuredCollections.filter((c) => c.active).length,
+    [configuredCollections]
+  );
+  const bundleDraftRegularTotal = useMemo(() => {
+    const byId = new Map(products.map((p) => [p.id, p]));
+    return bundleItemsDraft.reduce((sum, item) => {
+      const prod = byId.get(item.productId);
+      return sum + (prod ? Math.max(0, prod.price) * item.quantity : 0);
+    }, 0);
+  }, [bundleItemsDraft, products]);
 
   useEffect(() => {
     const validIds = new Set(adminOrders.map((o) => o.id));
@@ -942,6 +979,85 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleMigrateInlineProductImages = async () => {
+    const inlineProducts = products.filter(
+      (p) =>
+        Boolean(p.imageUrl?.startsWith('data:image/')) ||
+        Boolean(p.galleryUrls?.some((u) => u.startsWith('data:image/')))
+    );
+    if (inlineProducts.length === 0) {
+      showToast('Бүх зураг хэдийн URL хэлбэрээр хадгалагдсан байна.');
+      return;
+    }
+    setUploadingPhoto(true);
+    setErrorMsg(null);
+    try {
+      const idToken = user ? await user.getIdToken().catch(() => null) : null;
+      if (!idToken) {
+        setErrorMsg('Серверт зураг шилжүүлэхийн тулд админ эрхээр нэвтэрсэн байх шаардлагатай.');
+        return;
+      }
+      let migratedCount = 0;
+      for (const product of inlineProducts) {
+        let changed = false;
+        let nextImageUrl = product.imageUrl;
+        if (nextImageUrl && nextImageUrl.startsWith('data:image/')) {
+          const uploaded = await uploadImageDataUrlToServer(
+            nextImageUrl,
+            idToken,
+            product.sku || 'prod'
+          );
+          if (uploaded.storedOnServer) {
+            nextImageUrl = uploaded.url;
+            changed = true;
+          }
+        }
+        let nextGallery = product.galleryUrls;
+        if (Array.isArray(nextGallery) && nextGallery.some((u) => u.startsWith('data:image/'))) {
+          const updatedGallery: string[] = [];
+          for (const url of nextGallery) {
+            if (url.startsWith('data:image/')) {
+              const uploaded = await uploadImageDataUrlToServer(
+                url,
+                idToken,
+                `${product.sku || 'prod'}-hover`
+              );
+              if (uploaded.storedOnServer) {
+                updatedGallery.push(uploaded.url);
+                changed = true;
+              } else {
+                updatedGallery.push(url);
+              }
+            } else {
+              updatedGallery.push(url);
+            }
+          }
+          nextGallery = updatedGallery;
+        }
+        if (changed) {
+          await onUpsertProduct(
+            {
+              ...product,
+              ...(nextImageUrl ? { imageUrl: nextImageUrl } : {}),
+              ...(nextGallery ? { galleryUrls: nextGallery } : {}),
+            },
+            false
+          );
+          migratedCount += 1;
+        }
+      }
+      if (migratedCount > 0) {
+        showToast(`${migratedCount} загварын зургийг хурдан сервер URL болгож шилжүүллээ.`);
+      } else {
+        setErrorMsg('Зургийг серверт байршуулах боломжгүй байлаа. Түр хүлээгээд дахин оролдоно уу.');
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Зураг шилжүүлэхэд алдаа гарлаа.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const handleGalleryUpload = async (file: File | undefined) => {
     if (!file) return;
     setUploadingPhoto(true);
@@ -1039,6 +1155,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         garmentType: isNew ? categoryVisuals.garmentType : productDraft.garmentType,
         motifType: isNew ? categoryVisuals.motifType : productDraft.motifType,
         dropTag: undefined,
+        collectionId: productDraft.collectionId.trim() || undefined,
         releaseAt: productDraft.releaseAt.trim()
           ? datetimeLocalInputToIso(productDraft.releaseAt) || undefined
           : undefined,
@@ -1416,7 +1533,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         ...bankForm,
         currency: 'MNT',
         categories: storeConfig.categories,
-        promoCodes: storeConfig.promoCodes,
+        collections: storeConfig.collections,
+        bundles: storeConfig.bundles,
         sizeCharts: storeConfig.sizeCharts,
         siteContent: mergeSiteContent(storeConfig.siteContent),
         textOffsets: storeConfig.textOffsets,
@@ -1431,21 +1549,314 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const persistPromoCodes = async (nextPromos: PromoCode[], toastMsg: string) => {
+  const persistBundles = async (nextBundles: ProductBundle[], toastMsg: string) => {
     setBusyAction(true);
     setErrorMsg(null);
     try {
+      const sanitized = sanitizeBundles(nextBundles);
       await onUpdateStoreConfig({
         ...storeConfig,
         siteContent: mergeSiteContent(storeConfig.siteContent),
-        promoCodes: nextPromos.slice(0, 20),
+        bundles: sanitized,
       });
       showToast(toastMsg);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Промо код хадгалахад алдаа гарлаа.');
+      setErrorMsg(err instanceof Error ? err.message : 'Багц санал хадгалахад алдаа гарлаа.');
     } finally {
       setBusyAction(false);
     }
+  };
+
+  const persistCollections = async (nextCollections: StoreCollection[], toastMsg: string) => {
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      const sanitized = sanitizeCollections(nextCollections);
+      await onUpdateStoreConfig({
+        ...storeConfig,
+        siteContent: mergeSiteContent(storeConfig.siteContent),
+        collections: sanitized,
+      });
+      showToast(toastMsg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Цуглуулга хадгалахад алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const resetCollectionForm = () => {
+    setEditingCollectionId(null);
+    setCollectionNameDraft('');
+    setCollectionKickerDraft('');
+    setCollectionSubtitleDraft('');
+    setCollectionActiveDraft(true);
+  };
+
+  const handleEditCollection = (col: StoreCollection) => {
+    setEditingCollectionId(col.id);
+    setCollectionNameDraft(col.name);
+    setCollectionKickerDraft(col.kicker ?? '');
+    setCollectionSubtitleDraft(col.subtitle ?? '');
+    setCollectionActiveDraft(col.active);
+    setErrorMsg(null);
+  };
+
+  const handleSaveCollection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = collectionNameDraft.trim();
+    if (cleanName.length < 2) {
+      setErrorMsg('Цуглуулгын нэр дор хаяж 2 тэмдэгт байх ёстой.');
+      return;
+    }
+    if (!editingCollectionId && configuredCollections.length >= MAX_COLLECTIONS) {
+      setErrorMsg(`Хамгийн ихдээ ${MAX_COLLECTIONS} цуглуулга үүсгэх боломжтой.`);
+      return;
+    }
+    const id =
+      editingCollectionId ??
+      generateCollectionId(
+        cleanName,
+        configuredCollections.map((c) => c.id)
+      );
+    const nextEntry: StoreCollection = {
+      id,
+      name: cleanName.slice(0, 80),
+      ...(collectionKickerDraft.trim() ? { kicker: collectionKickerDraft.trim().slice(0, 60) } : {}),
+      ...(collectionSubtitleDraft.trim()
+        ? { subtitle: collectionSubtitleDraft.trim().slice(0, 300) }
+        : {}),
+      active: collectionActiveDraft,
+    };
+    const nextList = editingCollectionId
+      ? configuredCollections.map((c) => (c.id === editingCollectionId ? nextEntry : c))
+      : [...configuredCollections, nextEntry];
+
+    await persistCollections(
+      nextList,
+      editingCollectionId
+        ? `«${nextEntry.name}» цуглуулга шинэчлэгдлээ.`
+        : `«${nextEntry.name}» цуглуулга нэмэгдлээ.`
+    );
+    resetCollectionForm();
+  };
+
+  const handleToggleCollectionActive = async (col: StoreCollection) => {
+    const nextList = configuredCollections.map((c) =>
+      c.id === col.id ? { ...c, active: !c.active } : c
+    );
+    await persistCollections(
+      nextList,
+      !col.active
+        ? `«${col.name}» цуглуулга дэлгүүрт идэвхэжлээ.`
+        : `«${col.name}» цуглуулга түр нуугдлаа.`
+    );
+  };
+
+  const handleMoveCollection = async (idx: number, direction: -1 | 1) => {
+    const target = idx + direction;
+    if (target < 0 || target >= configuredCollections.length) return;
+    const next = [...configuredCollections];
+    const [moved] = next.splice(idx, 1);
+    next.splice(target, 0, moved);
+    await persistCollections(next, 'Цуглуулгын дараалал шинэчлэгдлээ.');
+  };
+
+  const handleDeleteCollection = async (colId: string) => {
+    const col = configuredCollections.find((c) => c.id === colId);
+    const nextList = configuredCollections.filter((c) => c.id !== colId);
+    await persistCollections(
+      nextList,
+      col ? `«${col.name}» цуглуулга устгагдлаа.` : 'Цуглуулга устгагдлаа.'
+    );
+    setConfirmDeleteCollectionId(null);
+    if (editingCollectionId === colId) resetCollectionForm();
+    if (expandedCollectionId === colId) setExpandedCollectionId(null);
+  };
+
+  const handleToggleProductCollection = async (product: Product, collectionId: string) => {
+    const isAssigned = product.collectionId === collectionId;
+    setBusyAction(true);
+    setErrorMsg(null);
+    try {
+      await onUpsertProduct(
+        {
+          ...product,
+          collectionId: isAssigned ? undefined : collectionId,
+        },
+        false
+      );
+      showToast(
+        isAssigned
+          ? `«${product.name}» загварыг цуглуулгаас хаслаа.`
+          : `«${product.name}» загварыг цуглуулгад нэмлээ.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Загварын цуглуулга шинэчлэхэд алдаа гарлаа.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const resetBundleForm = () => {
+    setEditingBundleId(null);
+    setBundleName('');
+    setBundleDescription('');
+    setBundlePrice('');
+    setBundleItemsDraft([]);
+    setBundleProductToAdd('');
+    setBundleImageUrl('');
+    setBundleFeatured(false);
+    setBundleActive(true);
+  };
+
+  const handleEditBundle = (bundle: ProductBundle) => {
+    setEditingBundleId(bundle.id);
+    setBundleName(bundle.name);
+    setBundleDescription(bundle.description ?? '');
+    setBundlePrice(String(bundle.bundlePrice));
+    setBundleItemsDraft(bundle.items.map((item) => ({ ...item })));
+    setBundleProductToAdd('');
+    setBundleImageUrl(bundle.imageUrl ?? '');
+    setBundleFeatured(Boolean(bundle.featured));
+    setBundleActive(Boolean(bundle.active));
+    setErrorMsg(null);
+  };
+
+  const handleAddProductToBundleDraft = () => {
+    const productId = bundleProductToAdd || products.find((p) => !bundleItemsDraft.some((i) => i.productId === p.id))?.id || '';
+    if (!productId) {
+      setErrorMsg('Багцад нэмэх бараа сонгоно уу.');
+      return;
+    }
+    setErrorMsg(null);
+    setBundleItemsDraft((prev) => {
+      const existing = prev.find((i) => i.productId === productId);
+      if (existing) {
+        return prev.map((i) =>
+          i.productId === productId ? { ...i, quantity: Math.min(10, i.quantity + 1) } : i
+        );
+      }
+      if (prev.length >= MAX_BUNDLE_ITEMS) {
+        setErrorMsg(`Нэг багцад дээд тал нь ${MAX_BUNDLE_ITEMS} төрлийн бараа оруулна.`);
+        return prev;
+      }
+      return [...prev, { productId, quantity: 1 }];
+    });
+    setBundleProductToAdd('');
+  };
+
+  const handleUpdateBundleItemQty = (productId: string, nextQty: number) => {
+    const qty = Math.min(10, Math.max(1, Math.floor(nextQty) || 1));
+    setBundleItemsDraft((prev) =>
+      prev.map((item) => (item.productId === productId ? { ...item, quantity: qty } : item))
+    );
+  };
+
+  const handleRemoveBundleItemFromDraft = (productId: string) => {
+    setBundleItemsDraft((prev) => prev.filter((item) => item.productId !== productId));
+  };
+
+  const handleBundleImageUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingBundleImage(true);
+    setErrorMsg(null);
+    try {
+      const idToken = user ? await user.getIdToken().catch(() => null) : null;
+      const res = await uploadProductImageToServer(file, idToken, {
+        maxDim: 1100,
+        maxChars: 160000,
+        prefix: `bundle-${Date.now().toString(36)}`,
+      });
+      setBundleImageUrl(res.url);
+      showToast('Багцын зураг амжилттай байршлаа. Хадгалах товчийг дарна уу.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Багцын зураг ачаалахад алдаа гарлаа.');
+    } finally {
+      setUploadingBundleImage(false);
+    }
+  };
+
+  const handleSaveBundle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = bundleName.trim().slice(0, 80);
+    if (cleanName.length < 2) {
+      setErrorMsg('Багцын нэр дор хаяж 2 тэмдэгт байх ёстой.');
+      return;
+    }
+    if (bundleItemsDraft.length === 0) {
+      setErrorMsg('Багцад дор хаяж 1 бараа нэмнэ үү.');
+      return;
+    }
+    const parsedPrice = Math.round(Number(bundlePrice));
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      setErrorMsg('Багцын үнэ 0-ээс их байх ёстой.');
+      return;
+    }
+    if (!editingBundleId && configuredBundles.length >= MAX_BUNDLES) {
+      setErrorMsg(`Дээд тал нь ${MAX_BUNDLES} багц санал үүсгэх боломжтой.`);
+      return;
+    }
+
+    const cleanId =
+      editingBundleId ??
+      generateBundleId(
+        cleanName,
+        configuredBundles.map((b) => b.id)
+      );
+    const cleanDesc = bundleDescription.trim().slice(0, 300);
+    const cleanImg = bundleImageUrl.trim().slice(0, 450000);
+
+    const nextBundle: ProductBundle = {
+      id: cleanId,
+      name: cleanName,
+      ...(cleanDesc ? { description: cleanDesc } : {}),
+      bundlePrice: Math.min(50000000, parsedPrice),
+      items: bundleItemsDraft.map((i) => ({
+        productId: i.productId,
+        quantity: Math.min(10, Math.max(1, Math.floor(i.quantity))),
+      })),
+      ...(cleanImg ? { imageUrl: cleanImg } : {}),
+      ...(bundleFeatured ? { featured: true } : {}),
+      active: bundleActive,
+    };
+
+    const nextList = editingBundleId
+      ? configuredBundles.map((b) => (b.id === editingBundleId ? nextBundle : b))
+      : [...configuredBundles, nextBundle];
+
+    await persistBundles(
+      nextList,
+      editingBundleId
+        ? `«${cleanName}» багц санал шинэчлэгдлээ.`
+        : `«${cleanName}» багц санал нэмэгдлээ.`
+    );
+    resetBundleForm();
+  };
+
+  const handleToggleBundleActive = async (bundleId: string) => {
+    const target = configuredBundles.find((b) => b.id === bundleId);
+    if (!target) return;
+    const nextList = configuredBundles.map((b) =>
+      b.id === bundleId ? { ...b, active: !b.active } : b
+    );
+    await persistBundles(
+      nextList,
+      `«${target.name}» багц ${target.active ? 'түр зогсоолоо' : 'идэвхжлээ'}.`
+    );
+  };
+
+  const handleDeleteBundle = async (bundleId: string) => {
+    const target = configuredBundles.find((b) => b.id === bundleId);
+    const nextList = configuredBundles.filter((b) => b.id !== bundleId);
+    await persistBundles(
+      nextList,
+      target ? `«${target.name}» багц санал устгагдлаа.` : 'Багц санал устгагдлаа.'
+    );
+    if (editingBundleId === bundleId) {
+      resetBundleForm();
+    }
+    setConfirmDeleteBundleId(null);
   };
 
   const handleExportStoreBackup = () => {
@@ -1513,72 +1924,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleAddPromoCode = async () => {
-    const cleanCode = newPromoCode
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9_-]/g, '')
-      .slice(0, 32);
-    if (cleanCode.length < 2) {
-      setErrorMsg('Промо код дор хаяж 2 латин үсэг эсвэл тоо байх ёстой.');
-      return;
-    }
-    const existingPromos = storeConfig.promoCodes ?? [];
-    if (existingPromos.some((p) => p.code.toUpperCase() === cleanCode)) {
-      setErrorMsg(`«${cleanCode}» код аль хэдийн бүртгэлтэй байна.`);
-      return;
-    }
-    const rawVal = Math.max(1, Math.round(Number(newPromoValue) || 0));
-    const value = newPromoType === 'percent' ? Math.min(100, rawVal) : Math.min(50000000, rawVal);
-    const minSub = Math.max(0, Math.round(Number(newPromoMinSubtotal) || 0));
-    const expiresIso = newPromoExpiresAt.trim()
-      ? datetimeLocalInputToIso(newPromoExpiresAt)
-      : '';
-    const parsedMaxUses = Math.floor(Number(newPromoMaxUses) || 0);
-    const maxUses = parsedMaxUses >= 1 ? Math.min(100000, parsedMaxUses) : undefined;
-    const nextPromo: PromoCode = {
-      code: cleanCode,
-      type: newPromoType,
-      value,
-      ...(minSub > 0 ? { minSubtotal: minSub } : {}),
-      ...(expiresIso ? { expiresAt: expiresIso } : {}),
-      ...(maxUses !== undefined ? { maxUses } : {}),
-      active: true,
-    };
-    setNewPromoCode('');
-    setNewPromoExpiresAt('');
-    setNewPromoMaxUses('');
-    await persistPromoCodes([...existingPromos, nextPromo], `«${cleanCode}» промо код нэмэгдлээ.`);
-  };
-
-  const handleResetPromoUsage = async (code: string) => {
-    if (!onResetPromoUsage) return;
-    setBusyAction(true);
-    setErrorMsg(null);
-    try {
-      await onResetPromoUsage(code);
-      showToast(`«${code}» промо кодын ашиглалтын тоолуур тэглэгдлээ.`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Промо тоолуур шинэчлэхэд алдаа гарлаа.');
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleTogglePromoActive = async (code: string) => {
-    const existingPromos = storeConfig.promoCodes ?? [];
-    const nextPromos = existingPromos.map((p) =>
-      p.code === code ? { ...p, active: !p.active } : p
-    );
-    await persistPromoCodes(nextPromos, `«${code}» промо кодын төлөв шинэчлэгдлээ.`);
-  };
-
-  const handleDeletePromoCode = async (code: string) => {
-    const existingPromos = storeConfig.promoCodes ?? [];
-    const nextPromos = existingPromos.filter((p) => p.code !== code);
-    await persistPromoCodes(nextPromos, `«${code}» промо код устгагдлаа.`);
-  };
-
   const handleAddAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newAdminUid.trim().length < 3 || !newAdminEmail.includes('@')) {
@@ -1605,8 +1950,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     transfers: 'Банкны шилжүүлгийн бүртгэл',
     inventory: 'Хувцас, Зураг ба Агуулах',
     categories: 'Ангилал удирдах',
+    collections: 'Цуглуулгууд удирдах',
+    bundles: 'Багц санал удирдах',
     content: 'Хуудасны текст ба Хэмжээ',
-    bank: 'Банкны данс & Хямдралын код',
+    bank: 'Банкны данс',
     access: 'Эзэмшигчийн аюулгүй байдал ба Эрх',
   };
 
@@ -1636,8 +1983,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       icon: Tag,
       badge: activeCategories.length > 0 ? activeCategories.length : undefined,
     },
+    {
+      id: 'collections',
+      label: 'Цуглуулгууд',
+      icon: BookOpen,
+      badge: activeCollectionCount > 0 ? activeCollectionCount : undefined,
+    },
+    {
+      id: 'bundles',
+      label: 'Багц санал',
+      icon: Layers,
+      badge: activeBundleCount > 0 ? activeBundleCount : undefined,
+    },
     { id: 'content', label: 'Хуудасны текст', icon: Type },
-    { id: 'bank', label: 'Банк & Хямдрал', icon: ShieldCheck },
+    { id: 'bank', label: 'Банкны данс', icon: ShieldCheck },
     { id: 'access', label: 'Эзэмшигчийн эрх', icon: KeyRound },
   ];
 
@@ -3249,16 +3608,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <span className={t.textMuted}>Барааны дүн</span>
                           <span className="font-mono-data">{formatCurrency(selectedOrder.subtotal)}</span>
                         </div>
-                        {selectedOrder.promoCode &&
-                          typeof selectedOrder.discountAmount === 'number' &&
-                          selectedOrder.discountAmount > 0 && (
-                            <div className="flex justify-between text-emerald-400">
-                              <span>Промо код ({selectedOrder.promoCode})</span>
-                              <span className="font-mono-data">
-                                -{formatCurrency(selectedOrder.discountAmount)}
-                              </span>
-                            </div>
-                          )}
                         <div className="flex justify-between">
                           <span className={t.textMuted}>Хүргэлт</span>
                           <span className="font-mono-data">
@@ -3411,6 +3760,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* One-click Base64 → Server URL Migration Banner */}
+              {(() => {
+                const inlineCount = products.filter(
+                  (p) =>
+                    Boolean(p.imageUrl?.startsWith('data:image/')) ||
+                    Boolean(p.galleryUrls?.some((u) => u.startsWith('data:image/')))
+                ).length;
+                if (inlineCount === 0) return null;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-400/35 bg-indigo-500/10 px-4 py-3 text-xs text-indigo-100">
+                    <span>
+                      <strong>{inlineCount}</strong> загварын зураг мэдээллийн сан дотор inline хэлбэртэй байна. Сервер URL болговол сайт мэдэгдэхүйц хурдасна.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={uploadingPhoto}
+                      onClick={() => void handleMigrateInlineProductImages()}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50 ${t.btnPrimary}`}
+                    >
+                      {uploadingPhoto ? 'Шилжүүлж байна…' : 'URL болгож оновчлох'}
+                    </button>
+                  </div>
+                );
+              })()}
 
               {/* Low-stock Warning Banner */}
               {lowStockProducts.length > 0 && (
@@ -3638,6 +4012,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <img
                                 src={productDraft.imageUrl}
                                 alt={productDraft.name || 'Урьдчилан харах'}
+                                loading="lazy"
+                                decoding="async"
                                 referrerPolicy="no-referrer"
                                 className="h-full w-full object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)]"
                               />
@@ -3653,6 +4029,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <img
                                 src={productDraft.galleryUrls[0]}
                                 alt=""
+                                loading="lazy"
+                                decoding="async"
                                 referrerPolicy="no-referrer"
                                 className="h-full w-full object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)]"
                               />
@@ -3764,6 +4142,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <img
                               src={productDraft.galleryUrls[0]}
                               alt="Hover зураг"
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               className="h-full w-full object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)]"
                             />
@@ -3912,6 +4292,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {getCategoryLabel(productDraft.category, contentForm, activeCategories)}
                           </option>
                         )}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="pd-collection" className={`block text-xs font-medium ${t.textMuted}`}>
+                        Цуглуулга (Collection)
+                      </label>
+                      <select
+                        id="pd-collection"
+                        value={productDraft.collectionId}
+                        onChange={(e) =>
+                          setProductDraft((d) => ({
+                            ...d,
+                            collectionId: e.target.value,
+                          }))
+                        }
+                        className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                      >
+                        <option value="">Цуглуулгагүй (Бусад загварууд)</option>
+                        {configuredCollections.map((col) => (
+                          <option key={col.id} value={col.id}>
+                            {col.name}{col.active ? '' : ' (нуугдсан)'}
+                          </option>
+                        ))}
                       </select>
                     </div>
                     <div>
@@ -4704,6 +5107,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   <img
                                     src={product.imageUrl}
                                     alt={product.name}
+                                    loading="lazy"
+                                    decoding="async"
                                     referrerPolicy="no-referrer"
                                     className="h-full w-full object-contain"
                                   />
@@ -4719,6 +5124,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   <img
                                     src={product.galleryUrls[0]}
                                     alt=""
+                                    loading="lazy"
+                                    decoding="async"
                                     referrerPolicy="no-referrer"
                                     className="h-full w-full object-contain"
                                   />
@@ -4899,6 +5306,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   <img
                                     src={product.imageUrl}
                                     alt={product.name}
+                                    loading="lazy"
+                                    decoding="async"
                                     referrerPolicy="no-referrer"
                                     className="h-full w-full object-contain"
                                   />
@@ -4914,6 +5323,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   <img
                                     src={product.galleryUrls[0]}
                                     alt=""
+                                    loading="lazy"
+                                    decoding="async"
                                     referrerPolicy="no-referrer"
                                     className="h-full w-full object-contain"
                                   />
@@ -5294,6 +5705,852 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
           )}
+
+          {activeTab === 'collections' && (
+            <div className="space-y-6">
+              <div className={`rounded-xl border p-5 ${t.card}`}>
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h2 className={`text-base font-semibold ${t.textPrimary}`}>
+                      {editingCollectionId ? 'Цуглуулга засах' : 'Шинэ цуглуулга үүсгэх'}
+                    </h2>
+                    <p className={`mt-0.5 text-xs ${t.textMuted}`}>
+                      All Collections хуудас дээр цуглуулга бүр тусдаа хэсэг (section) болж дарааллаараа харагдана.
+                    </p>
+                  </div>
+                  <span className={`font-mono-data text-xs ${t.textFaint}`}>
+                    {configuredCollections.length}/{MAX_COLLECTIONS}
+                  </span>
+                </div>
+
+                <form onSubmit={(e) => void handleSaveCollection(e)} className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="col-name" className={`block text-xs font-medium ${t.textMuted}`}>
+                      Цуглуулгын нэр *
+                    </label>
+                    <input
+                      id="col-name"
+                      type="text"
+                      maxLength={80}
+                      placeholder="Ж: Midnight Collection, Drop 01..."
+                      value={collectionNameDraft}
+                      onChange={(e) => setCollectionNameDraft(e.target.value)}
+                      className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="col-kicker" className={`block text-xs font-medium ${t.textMuted}`}>
+                      Дээд шошго (заавал биш)
+                    </label>
+                    <input
+                      id="col-kicker"
+                      type="text"
+                      maxLength={60}
+                      placeholder="Ж: 2026 · ӨВЛИЙН ЦУВРАЛ"
+                      value={collectionKickerDraft}
+                      onChange={(e) => setCollectionKickerDraft(e.target.value)}
+                      className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="col-subtitle" className={`block text-xs font-medium ${t.textMuted}`}>
+                      Товч тайлбар (заавал биш)
+                    </label>
+                    <textarea
+                      id="col-subtitle"
+                      rows={2}
+                      maxLength={300}
+                      placeholder="Энэхүү цуглуулгын уур амьсгал, материалын онцлог..."
+                      value={collectionSubtitleDraft}
+                      onChange={(e) => setCollectionSubtitleDraft(e.target.value)}
+                      className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-2">
+                    <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={collectionActiveDraft}
+                        onChange={(e) => setCollectionActiveDraft(e.target.checked)}
+                        className="h-4 w-4 rounded accent-[#8E82FA]"
+                      />
+                      <span className={t.textPrimary}>Дэлгүүрт харагдуулах (Идэвхтэй)</span>
+                    </label>
+
+                    <div className="flex items-center gap-2">
+                      {editingCollectionId && (
+                        <button
+                          type="button"
+                          onClick={resetCollectionForm}
+                          className={`rounded-lg border px-3 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                        >
+                          Цуцлах
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={busyAction}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50 cursor-pointer ${t.btnPrimary}`}
+                      >
+                        {editingCollectionId ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Өөрчлөлт хадгалах</span>
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Цуглуулга нэмэх</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+
+              <div className={`rounded-xl border p-5 ${t.card}`}>
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                    Бүртгэлтэй цуглуулгууд ({configuredCollections.length})
+                  </h3>
+                  <span className={`text-[11px] ${t.textFaint}`}>
+                    Хуудасны дараалал эндхийн дарааллаар харагдана
+                  </span>
+                </div>
+
+                {configuredCollections.length === 0 ? (
+                  <p className={`py-8 text-center text-xs ${t.textMuted}`}>
+                    Одоогоор цуглуулга алга. Дээрээс анхны цуглуулгаа үүсгээд хувцаснуудаа ангилаарай.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {configuredCollections.map((col, idx) => {
+                      const assignedProducts = products.filter((p) => p.collectionId === col.id);
+                      const isExpanded = expandedCollectionId === col.id;
+                      const isConfirmingDelete = confirmDeleteCollectionId === col.id;
+                      return (
+                        <div
+                          key={col.id}
+                          className={`rounded-lg border p-4 ${t.subCard}`}
+                        >
+                          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`font-mono-data text-xs ${t.accentText}`}>
+                                  {String(idx + 1).padStart(2, '0')}
+                                </span>
+                                <h4 className={`text-sm font-semibold ${t.textPrimary}`}>
+                                  {col.name}
+                                </h4>
+                                <span
+                                  className={`text-[11px] font-medium ${
+                                    col.active ? 'text-emerald-400' : t.textFaint
+                                  }`}
+                                >
+                                  {col.active ? 'Идэвхтэй' : 'Нуугдсан'}
+                                </span>
+                              </div>
+                              {col.kicker && (
+                                <p className={`mt-1 font-pixel text-[10px] tracking-[0.12em] ${t.textFaint}`}>
+                                  {col.kicker}
+                                </p>
+                              )}
+                              {col.subtitle && (
+                                <p className={`mt-1 text-xs leading-relaxed ${t.textMuted}`}>
+                                  {col.subtitle}
+                                </p>
+                              )}
+                              <p className={`mt-2 text-[11px] ${t.textFaint}`}>
+                                {assignedProducts.length} загвар холбогдсон
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={busyAction || idx === 0}
+                                onClick={() => void handleMoveCollection(idx, -1)}
+                                aria-label={`${col.name} дээш зөөх`}
+                                className={`rounded border p-1.5 disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyAction || idx === configuredCollections.length - 1}
+                                onClick={() => void handleMoveCollection(idx, 1)}
+                                aria-label={`${col.name} доош зөөх`}
+                                className={`rounded border p-1.5 disabled:opacity-30 cursor-pointer ${t.btnSecondary}`}
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleToggleCollectionActive(col)}
+                                className={`rounded border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${t.btnSecondary}`}
+                              >
+                                {col.active ? 'Нуух' : 'Идэвхжүүлэх'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedCollectionId(isExpanded ? null : col.id)
+                                }
+                                className={`rounded border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
+                                  isExpanded ? 'border-[#A9A0FF] text-white bg-[rgba(142,130,250,0.2)]' : t.btnSecondary
+                                }`}
+                              >
+                                Бараа оноох
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleEditCollection(col)}
+                                aria-label={`${col.name} засах`}
+                                className={`rounded border p-1.5 cursor-pointer ${t.btnSecondary}`}
+                              >
+                                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              {isConfirmingDelete ? (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={busyAction}
+                                    onClick={() => void handleDeleteCollection(col.id)}
+                                    className="rounded bg-rose-500 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-600 cursor-pointer"
+                                  >
+                                    Устгах
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteCollectionId(null)}
+                                    className={`rounded border px-2 py-1.5 text-[11px] cursor-pointer ${t.btnSecondary}`}
+                                  >
+                                    Үгүй
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={busyAction}
+                                  onClick={() => setConfirmDeleteCollectionId(col.id)}
+                                  aria-label={`${col.name} устгах`}
+                                  className="rounded border border-rose-500/30 p-1.5 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div className={`mt-4 border-t pt-3.5 ${t.borderSoft}`}>
+                              <p className={`mb-2.5 text-[11px] font-medium ${t.textMuted}`}>
+                                Энэ цуглуулгад орох загваруудаа сонгоно уу (дарж нэмэх / хасах):
+                              </p>
+                              {products.length === 0 ? (
+                                <p className={`text-xs ${t.textFaint}`}>Бараа алга.</p>
+                              ) : (
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                  {products.map((product) => {
+                                    const checked = product.collectionId === col.id;
+                                    const otherCol =
+                                      product.collectionId && product.collectionId !== col.id
+                                        ? configuredCollections.find(
+                                            (c) => c.id === product.collectionId
+                                          )?.name
+                                        : undefined;
+                                    return (
+                                      <button
+                                        key={product.id}
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={() => void handleToggleProductCollection(product, col.id)}
+                                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer disabled:opacity-50 ${
+                                          checked
+                                            ? 'border-[#A9A0FF] bg-[rgba(142,130,250,0.2)] text-white'
+                                            : `${t.borderSoft} ${t.textMuted} hover:border-[rgba(169,160,255,0.45)] hover:text-white`
+                                        }`}
+                                      >
+                                        <span className="min-w-0 truncate">
+                                          <span className="block truncate font-medium">
+                                            {product.name}
+                                          </span>
+                                          {otherCol && (
+                                            <span className={`block truncate text-[10px] ${t.textFaint}`}>
+                                              Одоо: {otherCol}
+                                            </span>
+                                          )}
+                                        </span>
+                                        {checked && (
+                                          <Check className="h-3.5 w-3.5 shrink-0 text-[#A9A0FF]" aria-hidden="true" />
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* PACKAGE DEALS / BUNDLES MANAGER TAB */}
+          {activeTab === 'bundles' && (() => {
+            const parsedBundlePrice = Math.max(0, Math.round(Number(bundlePrice) || 0));
+            const draftSavings = Math.max(0, Math.round(bundleDraftRegularTotal - parsedBundlePrice));
+            const draftSavingsPct =
+              bundleDraftRegularTotal > 0 && draftSavings > 0
+                ? Math.round((draftSavings / bundleDraftRegularTotal) * 100)
+                : 0;
+            const productMap = new Map(products.map((p) => [p.id, p]));
+
+            return (
+              <div className="space-y-6">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <h2 className={`text-base font-semibold ${t.textPrimary}`}>
+                      Багц санал (Package Deals) удирдах
+                    </h2>
+                    <p className={`mt-1 text-xs ${t.textMuted}`}>
+                      Хэд хэдэн барааг нэгтгэж тогтмол тусгай үнээр худалдаалах багц үүсгэнэ үү.
+                      Хэрэглэгч багцын бараа бүрийн хэмжээг өөрөө сонгож сагсанд нэмэх боломжтой.
+                    </p>
+                  </div>
+                  {editingBundleId && (
+                    <button
+                      type="button"
+                      onClick={resetBundleForm}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer ${t.btnSecondary}`}
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Засварлахыг цуцлах</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                  {/* Create / Edit Bundle Form */}
+                  <form
+                    onSubmit={(e) => void handleSaveBundle(e)}
+                    className={`space-y-5 rounded-xl border p-6 lg:col-span-5 ${t.card}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className={`flex items-center gap-2 text-sm font-semibold ${t.textPrimary}`}>
+                        <Layers className={`h-4 w-4 ${t.accentText}`} aria-hidden="true" />
+                        <span>{editingBundleId ? 'Багц засах' : 'Шинэ багц үүсгэх'}</span>
+                      </h3>
+                      <span className={`font-mono-data text-[11px] ${t.textFaint}`}>
+                        {configuredBundles.length}/{MAX_BUNDLES}
+                      </span>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div>
+                        <label htmlFor="bundle-name" className={`block text-xs ${t.textMuted}`}>
+                          Багцын нэр *
+                        </label>
+                        <input
+                          id="bundle-name"
+                          type="text"
+                          maxLength={80}
+                          value={bundleName}
+                          onChange={(e) => setBundleName(e.target.value)}
+                          placeholder="ж.нь: Өвлийн иж бүрдэл"
+                          className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="bundle-desc" className={`block text-xs ${t.textMuted}`}>
+                          Тайлбар (заавал биш)
+                        </label>
+                        <textarea
+                          id="bundle-desc"
+                          rows={2}
+                          maxLength={300}
+                          value={bundleDescription}
+                          onChange={(e) => setBundleDescription(e.target.value)}
+                          placeholder="Багцын товч тайлбар..."
+                          className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                        />
+                      </div>
+
+                      {/* Member products selector */}
+                      <div className={`space-y-2.5 rounded-lg border p-3 ${t.subCard}`}>
+                        <div className="flex items-center justify-between">
+                          <span className={`text-xs font-medium ${t.textPrimary}`}>
+                            Багцад орох бараанууд ({bundleItemsDraft.length}/{MAX_BUNDLE_ITEMS})
+                          </span>
+                        </div>
+                        <div className="flex gap-2">
+                          <select
+                            aria-label="Багцад нэмэх бараа"
+                            value={bundleProductToAdd}
+                            onChange={(e) => setBundleProductToAdd(e.target.value)}
+                            className={`min-w-0 flex-1 rounded-lg border px-2.5 py-2 text-xs ${t.input}`}
+                          >
+                            <option value="">Бараа сонгох...</option>
+                            {products.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} — {formatCurrency(p.price)}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={handleAddProductToBundleDraft}
+                            disabled={products.length === 0}
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer disabled:opacity-40 ${t.btnSecondary}`}
+                          >
+                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Нэмэх</span>
+                          </button>
+                        </div>
+
+                        {bundleItemsDraft.length > 0 ? (
+                          <ul className={`divide-y text-xs ${t.divide}`}>
+                            {bundleItemsDraft.map((item) => {
+                              const prod = productMap.get(item.productId);
+                              return (
+                                <li
+                                  key={item.productId}
+                                  className="flex items-center justify-between gap-2 py-2"
+                                >
+                                  <div className="flex min-w-0 items-center gap-2.5">
+                                    {prod?.imageUrl ? (
+                                      <img
+                                        src={prod.imageUrl}
+                                        alt={prod.name}
+                                        loading="lazy"
+                                        decoding="async"
+                                        className="h-9 w-9 shrink-0 rounded-md object-cover border border-white/10"
+                                      />
+                                    ) : (
+                                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/5">
+                                        <Package className="h-4 w-4 text-[#8F87F6]" aria-hidden="true" />
+                                      </div>
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className={`truncate font-medium ${t.textPrimary}`}>
+                                        {prod ? prod.name : `Устгагдсан бараа (${item.productId})`}
+                                      </p>
+                                      {prod && (
+                                        <p className={`font-mono-data text-[10px] ${t.textFaint}`}>
+                                          {formatCurrency(prod.price)} × {item.quantity} ={' '}
+                                          {formatCurrency(prod.price * item.quantity)}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex shrink-0 items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateBundleItemQty(item.productId, item.quantity - 1)
+                                      }
+                                      aria-label="Тоо хасах"
+                                      className={`rounded p-1 cursor-pointer ${t.btnSecondary}`}
+                                    >
+                                      <Minus className="h-3 w-3" aria-hidden="true" />
+                                    </button>
+                                    <span className="font-mono-data w-5 text-center text-xs">
+                                      {item.quantity}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateBundleItemQty(item.productId, item.quantity + 1)
+                                      }
+                                      aria-label="Тоо нэмэх"
+                                      className={`rounded p-1 cursor-pointer ${t.btnSecondary}`}
+                                    >
+                                      <Plus className="h-3 w-3" aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveBundleItemFromDraft(item.productId)}
+                                      aria-label="Багцаас хасах"
+                                      className="rounded border border-rose-500/30 p-1 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : (
+                          <p className={`py-3 text-center text-[11px] ${t.textFaint}`}>
+                            Дээрх жагсаалтаас багцад орох бараануудыг нэмнэ үү.
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Fixed Bundle Price + Quick Discount Helpers */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label htmlFor="bundle-price" className={`text-xs ${t.textMuted}`}>
+                            Багцын тогтмол үнэ (₮) *
+                          </label>
+                          {bundleDraftRegularTotal > 0 && (
+                            <span className={`font-mono-data text-[11px] ${t.textFaint}`}>
+                              Тусдаа: {formatCurrency(bundleDraftRegularTotal)}
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          id="bundle-price"
+                          type="number"
+                          min="1"
+                          max="50000000"
+                          value={bundlePrice}
+                          onChange={(e) => setBundlePrice(e.target.value)}
+                          placeholder="ж.нь: 390000"
+                          className={`font-mono-data w-full rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                        />
+                        {bundleDraftRegularTotal > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {[10, 15, 20, 25].map((pct) => {
+                              const discounted = Math.max(
+                                1,
+                                Math.round((bundleDraftRegularTotal * (100 - pct)) / 100 / 100) * 100
+                              );
+                              return (
+                                <button
+                                  key={pct}
+                                  type="button"
+                                  onClick={() => setBundlePrice(String(discounted))}
+                                  className={`rounded-md px-2 py-1 text-[10px] font-mono-data cursor-pointer ${t.btnSecondary}`}
+                                >
+                                  -{pct}% ({formatCurrency(discounted)})
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {bundleDraftRegularTotal > 0 && parsedBundlePrice > 0 && (
+                          <div
+                            className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
+                              draftSavings > 0
+                                ? 'border-emerald-500/30 bg-emerald-950/35 text-emerald-200'
+                                : 'border-amber-500/30 bg-amber-950/30 text-amber-200'
+                            }`}
+                          >
+                            <span>
+                              {draftSavings > 0
+                                ? `Хэмнэлт: ${formatCurrency(draftSavings)} (-${draftSavingsPct}%)`
+                                : 'Санамж: Багцын үнэ тусдаа нийлбэрээс багагүй байна.'}
+                            </span>
+                            <span className="font-mono-data font-semibold">
+                              {formatCurrency(parsedBundlePrice)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Optional Custom Cover Image */}
+                      <div>
+                        <label htmlFor="bundle-img-url" className={`block text-xs ${t.textMuted}`}>
+                          Багцын зураг (заавал биш — хоосон бол барааны зургуудыг хамт харуулна)
+                        </label>
+                        <div className="mt-1.5 flex gap-2">
+                          <input
+                            id="bundle-img-url"
+                            type="text"
+                            value={bundleImageUrl}
+                            onChange={(e) => setBundleImageUrl(e.target.value)}
+                            placeholder="https://... эсвэл зураг байршуулах"
+                            className={`min-w-0 flex-1 rounded-lg border px-3 py-2 text-xs ${t.input}`}
+                          />
+                          <label
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-2 text-xs cursor-pointer ${t.btnSecondary} ${
+                              uploadingBundleImage ? 'opacity-50 pointer-events-none' : ''
+                            }`}
+                          >
+                            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{uploadingBundleImage ? '...' : 'Зураг'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="sr-only"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                void handleBundleImageUpload(file);
+                              }}
+                            />
+                          </label>
+                        </div>
+                        {bundleImageUrl && (
+                          <div className="mt-2 flex items-center gap-2">
+                            <img
+                              src={bundleImageUrl}
+                              alt="Багцын урьдчилан харах"
+                              loading="lazy"
+                              decoding="async"
+                              className="h-12 w-12 rounded-md border border-white/15 object-cover"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setBundleImageUrl('')}
+                              className="text-[11px] text-rose-400 hover:underline cursor-pointer"
+                            >
+                              Зураг арилгах
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Toggles */}
+                      <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+                        <label className="inline-flex cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={bundleActive}
+                            onChange={(e) => setBundleActive(e.target.checked)}
+                            className="h-4 w-4 accent-[#8E82FA]"
+                          />
+                          <span className={t.textPrimary}>Дэлгүүрт идэвхтэй</span>
+                        </label>
+                        <label className="inline-flex cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={bundleFeatured}
+                            onChange={(e) => setBundleFeatured(e.target.checked)}
+                            className="h-4 w-4 accent-[#8E82FA]"
+                          />
+                          <span className={t.textPrimary}>Онцлох багц</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <button
+                        type="submit"
+                        disabled={busyAction || uploadingBundleImage}
+                        className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-4 py-2.5 text-xs font-semibold cursor-pointer disabled:opacity-50 ${t.btnPrimary}`}
+                      >
+                        {editingBundleId ? (
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{editingBundleId ? 'Өөрчлөлт хадгалах' : 'Багц нэмэх'}</span>
+                      </button>
+                      {editingBundleId && (
+                        <button
+                          type="button"
+                          onClick={resetBundleForm}
+                          className={`rounded-lg px-4 py-2.5 text-xs cursor-pointer ${t.btnSecondary}`}
+                        >
+                          Цуцлах
+                        </button>
+                      )}
+                    </div>
+                  </form>
+
+                  {/* Configured Bundles List */}
+                  <div className={`space-y-4 rounded-xl border p-6 lg:col-span-7 ${t.card}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
+                        Бүртгэлтэй багц саналууд ({configuredBundles.length})
+                      </h3>
+                      <span className={`text-[11px] ${t.textMuted}`}>
+                        Идэвхтэй: {activeBundleCount}
+                      </span>
+                    </div>
+
+                    {configuredBundles.length === 0 ? (
+                      <div className={`rounded-xl border border-dashed py-12 text-center ${t.borderSoft}`}>
+                        <Layers className={`mx-auto h-8 w-8 ${t.textFaint}`} aria-hidden="true" />
+                        <p className={`mt-2 text-xs font-medium ${t.textPrimary}`}>
+                          Одоогоор багц санал үүсгээгүй байна
+                        </p>
+                        <p className={`mt-1 text-[11px] ${t.textFaint}`}>
+                          Зүүн талын маягтаар анхны багцаа үүсгэвэл дэлгүүрт шууд харагдана.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {configuredBundles.map((bundle) => {
+                          const evalRes = evaluateBundle(bundle, products);
+                          const coverThumbs = evalRes.resolvedItems
+                            .slice(0, 3)
+                            .map((r) => r.product.imageUrl)
+                            .filter((u): u is string => Boolean(u));
+
+                          return (
+                            <div
+                              key={bundle.id}
+                              className={`flex flex-col gap-4 rounded-xl border p-4 sm:flex-row sm:items-start sm:justify-between ${t.subCard}`}
+                            >
+                              <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                                {bundle.imageUrl ? (
+                                  <img
+                                    src={bundle.imageUrl}
+                                    alt={bundle.name}
+                                    loading="lazy"
+                                    decoding="async"
+                                    className="h-16 w-16 shrink-0 rounded-lg border border-white/10 object-cover"
+                                  />
+                                ) : coverThumbs.length > 0 ? (
+                                  <div className="flex h-16 w-16 shrink-0 -space-x-3 overflow-hidden rounded-lg border border-white/10 bg-[#0d0c28] p-1">
+                                    {coverThumbs.map((src, idx) => (
+                                      <img
+                                        key={`${bundle.id}-thumb-${idx}`}
+                                        src={src}
+                                        alt=""
+                                        loading="lazy"
+                                        decoding="async"
+                                        className="h-full w-10 rounded object-cover ring-1 ring-[#0d0c28]"
+                                      />
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/5">
+                                    <Layers className="h-6 w-6 text-[#8F87F6]" aria-hidden="true" />
+                                  </div>
+                                )}
+
+                                <div className="min-w-0 flex-1 space-y-1.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <h4 className={`text-sm font-semibold ${t.textPrimary}`}>
+                                      {bundle.name}
+                                    </h4>
+                                    {bundle.featured && (
+                                      <span className="inline-flex items-center gap-1 rounded bg-[#8E82FA]/20 px-1.5 py-0.5 text-[10px] font-medium text-[#D5D0FF]">
+                                        <Star className="h-2.5 w-2.5" aria-hidden="true" />
+                                        Онцлох
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        bundle.active && evalRes.available
+                                          ? 'bg-emerald-500/15 text-emerald-300'
+                                          : !bundle.active
+                                          ? 'bg-white/10 text-[#A8A8CC]'
+                                          : 'bg-amber-500/15 text-amber-300'
+                                      }`}
+                                    >
+                                      {!bundle.active
+                                        ? 'Зогссон'
+                                        : evalRes.available
+                                        ? 'Бэлэн'
+                                        : 'Нөөц/Бараа дутуу'}
+                                    </span>
+                                  </div>
+
+                                  {bundle.description && (
+                                    <p className={`text-[11px] ${t.textMuted}`}>
+                                      {bundle.description}
+                                    </p>
+                                  )}
+
+                                  <div className="flex flex-wrap items-baseline gap-2.5">
+                                    <span className={`font-mono-data text-sm font-semibold ${t.accentText}`}>
+                                      {formatCurrency(bundle.bundlePrice)}
+                                    </span>
+                                    {evalRes.regularPrice > bundle.bundlePrice && (
+                                      <>
+                                        <span className={`font-mono-data text-xs line-through ${t.textFaint}`}>
+                                          {formatCurrency(evalRes.regularPrice)}
+                                        </span>
+                                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono-data text-[10px] font-semibold text-emerald-300">
+                                          -{evalRes.savingsPct}% ({formatCurrency(evalRes.savingsAmount)})
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+
+                                  <ul className={`flex flex-wrap gap-1.5 text-[11px] ${t.textMuted}`}>
+                                    {bundle.items.map((item) => {
+                                      const prod = productMap.get(item.productId);
+                                      return (
+                                        <li
+                                          key={`${bundle.id}-${item.productId}`}
+                                          className={`rounded border px-2 py-0.5 ${t.borderSoft} ${
+                                            prod ? 'bg-white/5' : 'border-rose-500/30 bg-rose-950/30 text-rose-300'
+                                          }`}
+                                        >
+                                          {item.quantity}× {prod ? prod.name : 'Устгагдсан бараа'}
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+
+                                  {!evalRes.available && bundle.active && evalRes.unavailableReason && (
+                                    <p className="text-[11px] text-amber-300">
+                                      {evalRes.unavailableReason}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:flex-col sm:items-end">
+                                <button
+                                  type="button"
+                                  disabled={busyAction}
+                                  onClick={() => void handleToggleBundleActive(bundle.id)}
+                                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                                    bundle.active
+                                      ? 'border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/10'
+                                      : t.btnSecondary
+                                  }`}
+                                >
+                                  {bundle.active ? 'Идэвхтэй' : 'Идэвхжүүлэх'}
+                                </button>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={busyAction}
+                                    onClick={() => handleEditBundle(bundle)}
+                                    aria-label={`${bundle.name} засах`}
+                                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] cursor-pointer ${t.btnSecondary}`}
+                                  >
+                                    <Edit3 className="h-3 w-3" aria-hidden="true" />
+                                    <span>Засах</span>
+                                  </button>
+                                  {confirmDeleteBundleId === bundle.id ? (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() => void handleDeleteBundle(bundle.id)}
+                                      className="rounded-md bg-rose-500 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer hover:bg-rose-600"
+                                    >
+                                      Батлах
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() => setConfirmDeleteBundleId(bundle.id)}
+                                      aria-label={`${bundle.name} устгах`}
+                                      className="rounded-md border border-rose-500/30 p-1.5 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* PAGE CONTENT TEXT EDITOR TAB */}
           {activeTab === 'content' && (
@@ -6357,189 +7614,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </dl>
                   </div>
-                </div>
-
-                {/* Promo & Discount Codes Manager */}
-                <div className={`space-y-4 rounded-xl border p-6 ${t.card}`}>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <Percent className={`h-4 w-4 ${t.accentText}`} aria-hidden="true" />
-                      <h3 className={`text-sm font-semibold ${t.textPrimary}`}>
-                        Промо / Хямдралын кодууд
-                      </h3>
-                    </div>
-                    <p className={`mt-1 text-xs ${t.textMuted}`}>
-                      Худалдан авагчид төлбөрийн цонхон дээр код оруулж хямдрал эдлэх боломжтой.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      maxLength={32}
-                      value={newPromoCode}
-                      onChange={(e) => setNewPromoCode(e.target.value.toUpperCase())}
-                      placeholder="КОД (ж.нь: ZYV15)"
-                      className={`font-mono-data rounded-lg border px-3 py-2 text-xs uppercase ${t.input}`}
-                    />
-                    <select
-                      aria-label="Хямдралын төрөл"
-                      value={newPromoType}
-                      onChange={(e) => setNewPromoType(e.target.value as 'percent' | 'fixed')}
-                      className={`rounded-lg border px-3 py-2 text-xs ${t.input}`}
-                    >
-                      <option value="percent">Хувиар (%)</option>
-                      <option value="fixed">Тогтмол дүн (₮)</option>
-                    </select>
-                    <input
-                      type="number"
-                      min="1"
-                      value={newPromoValue}
-                      onChange={(e) => setNewPromoValue(e.target.value)}
-                      placeholder={newPromoType === 'percent' ? 'Хямдрал (%)' : 'Хямдрал (₮)'}
-                      className={`font-mono-data rounded-lg border px-3 py-2 text-xs ${t.input}`}
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      value={newPromoMinSubtotal}
-                      onChange={(e) => setNewPromoMinSubtotal(e.target.value)}
-                      placeholder="Доод дүн (₮, 0=хязгааргүй)"
-                      className={`font-mono-data rounded-lg border px-3 py-2 text-xs ${t.input}`}
-                    />
-                    <div>
-                      <label htmlFor="promo-expires-at" className={`mb-1 block text-[10px] ${t.textFaint}`}>
-                        Дуусах огноо/цаг (заавал биш)
-                      </label>
-                      <input
-                        id="promo-expires-at"
-                        type="datetime-local"
-                        value={newPromoExpiresAt}
-                        onChange={(e) => setNewPromoExpiresAt(e.target.value)}
-                        className={`font-mono-data w-full rounded-lg border px-2.5 py-1.5 text-xs ${t.input}`}
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="promo-max-uses" className={`mb-1 block text-[10px] ${t.textFaint}`}>
-                        Дээд ашиглалтын тоо (заавал биш)
-                      </label>
-                      <input
-                        id="promo-max-uses"
-                        type="number"
-                        min="1"
-                        max="100000"
-                        value={newPromoMaxUses}
-                        onChange={(e) => setNewPromoMaxUses(e.target.value)}
-                        placeholder="Хязгааргүй (ж.нь: 50)"
-                        className={`font-mono-data w-full rounded-lg border px-3 py-1.5 text-xs ${t.input}`}
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={busyAction}
-                    onClick={() => void handleAddPromoCode()}
-                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer ${t.btnPrimary}`}
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Промо код нэмэх</span>
-                  </button>
-
-                  <ul className={`divide-y text-xs ${t.divide}`}>
-                    {(storeConfig.promoCodes ?? []).map((promo) => {
-                      const usedCount = mergedPromoUsage[promo.code.toUpperCase()] ?? 0;
-                      const expired = isPromoExpired(promo);
-                      const exhausted = isPromoUsageExhausted(promo, mergedPromoUsage);
-                      return (
-                        <li key={promo.code} className="flex items-start justify-between gap-2 py-2.5">
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className={`font-mono-data font-semibold ${t.accentText}`}>
-                                {promo.code}
-                              </span>
-                              <span className={t.textPrimary}>
-                                {promo.type === 'percent'
-                                  ? `-${promo.value}%`
-                                  : `-${formatCurrency(promo.value)}`}
-                              </span>
-                              {expired && (
-                                <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-400">
-                                  Хугацаа дууссан
-                                </span>
-                              )}
-                              {exhausted && (
-                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                                  Хязгаар дууссан
-                                </span>
-                              )}
-                            </div>
-                            <div className={`flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] ${t.textFaint}`}>
-                              {promo.minSubtotal && promo.minSubtotal > 0 && (
-                                <span>Доод дүн: {formatCurrency(promo.minSubtotal)}</span>
-                              )}
-                              <span className="font-mono-data">
-                                Ашиглалт: {usedCount}
-                                {promo.maxUses ? ` / ${promo.maxUses}` : ' (хязгааргүй)'}
-                              </span>
-                              {promo.expiresAt && (
-                                <span className="font-mono-data">
-                                  Дуусах:{' '}
-                                  {new Date(promo.expiresAt).toLocaleString([], {
-                                    year: '2-digit',
-                                    month: '2-digit',
-                                    day: '2-digit',
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  })}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {usedCount > 0 && onResetPromoUsage && (
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => void handleResetPromoUsage(promo.code)}
-                                title="Ашиглалтын тоолуурыг 0 болгож шинэчлэх"
-                                aria-label={`${promo.code} тоолуур тэглэх`}
-                                className={`rounded-md p-1 cursor-pointer ${t.btnSecondary}`}
-                              >
-                                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={busyAction}
-                              onClick={() => void handleTogglePromoActive(promo.code)}
-                              className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${
-                                promo.active
-                                  ? 'border border-emerald-500/35 text-emerald-300'
-                                  : t.btnSecondary
-                              }`}
-                            >
-                              {promo.active ? 'Идэвхтэй' : 'Зогссон'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyAction}
-                              onClick={() => void handleDeletePromoCode(promo.code)}
-                              aria-label={`${promo.code} устгах`}
-                              className="rounded-md border border-rose-500/30 p-1 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                    {(storeConfig.promoCodes ?? []).length === 0 && (
-                      <li className={`py-4 text-center text-xs ${t.textMuted}`}>
-                        Одоогоор промо код үүсгээгүй байна.
-                      </li>
-                    )}
-                  </ul>
                 </div>
               </div>
             </div>

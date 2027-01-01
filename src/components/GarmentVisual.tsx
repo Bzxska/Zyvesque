@@ -10,194 +10,8 @@ interface GarmentVisualProps {
   alt: string;
   mode?: 'garment' | 'motif';
   className?: string;
-}
-
-const trimmedImageCache = new Map<string, string>();
-
-function colorDist(
-  r1: number,
-  g1: number,
-  b1: number,
-  r2: number,
-  g2: number,
-  b2: number
-): number {
-  const dr = r1 - r2;
-  const dg = g1 - g2;
-  const db = b1 - b2;
-  return Math.sqrt(dr * dr + dg * dg + db * db);
-}
-
-/**
- * Automatically trims excessive empty transparent or uniform solid margins
- * baked into garment cutouts so every clothing piece fills its frame cleanly.
- */
-function computeTrimmedImageUrl(img: HTMLImageElement, cacheKey: string): string {
-  const cached = trimmedImageCache.get(cacheKey);
-  if (cached) return cached;
-
-  const naturalW = img.naturalWidth || img.width;
-  const naturalH = img.naturalHeight || img.height;
-  if (!naturalW || !naturalH) return cacheKey;
-
-  const sampleMax = 360;
-  const sampleScale = Math.min(1, sampleMax / Math.max(naturalW, naturalH));
-  const sw = Math.max(1, Math.round(naturalW * sampleScale));
-  const sh = Math.max(1, Math.round(naturalH * sampleScale));
-
-  const sampleCanvas = document.createElement('canvas');
-  sampleCanvas.width = sw;
-  sampleCanvas.height = sh;
-  const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
-  if (!sctx) return cacheKey;
-
-  let data: Uint8ClampedArray;
-  try {
-    sctx.drawImage(img, 0, 0, sw, sh);
-    data = sctx.getImageData(0, 0, sw, sh).data;
-  } catch {
-    // Cross-origin tainted canvas: keep original image safely
-    trimmedImageCache.set(cacheKey, cacheKey);
-    return cacheKey;
-  }
-
-  let borderTransparentCount = 0;
-  let borderTotal = 0;
-  for (let x = 0; x < sw; x += 1) {
-    borderTotal += 2;
-    if (data[x * 4 + 3] < 24) borderTransparentCount += 1;
-    if (data[((sh - 1) * sw + x) * 4 + 3] < 24) borderTransparentCount += 1;
-  }
-  for (let y = 1; y < sh - 1; y += 1) {
-    borderTotal += 2;
-    if (data[y * sw * 4 + 3] < 24) borderTransparentCount += 1;
-    if (data[(y * sw + (sw - 1)) * 4 + 3] < 24) borderTransparentCount += 1;
-  }
-
-  const useAlphaTrim = borderTransparentCount / Math.max(1, borderTotal) > 0.7;
-
-  let minX = sw;
-  let minY = sh;
-  let maxX = -1;
-  let maxY = -1;
-
-  if (useAlphaTrim) {
-    for (let y = 0; y < sh; y += 1) {
-      for (let x = 0; x < sw; x += 1) {
-        if (data[(y * sw + x) * 4 + 3] > 20) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-  } else {
-    // Detect uniform solid studio backdrop (white/black/gray flat-lays)
-    const corners: Array<[number, number, number]> = [
-      [0, 0, 0],
-      [sw - 1, 0, 0],
-      [0, sh - 1, 0],
-      [sw - 1, sh - 1, 0],
-    ].map(([cx, cy]) => {
-      const off = (cy * sw + cx) * 4;
-      return [data[off], data[off + 1], data[off + 2]];
-    });
-
-    const ref = corners[0];
-    const cornersMatch = corners.every((c) => colorDist(c[0], c[1], c[2], ref[0], ref[1], ref[2]) <= 26);
-    if (!cornersMatch) {
-      trimmedImageCache.set(cacheKey, cacheKey);
-      return cacheKey;
-    }
-
-    let uniformBorderCount = 0;
-    for (let x = 0; x < sw; x += 1) {
-      const top = x * 4;
-      const bot = ((sh - 1) * sw + x) * 4;
-      if (colorDist(data[top], data[top + 1], data[top + 2], ref[0], ref[1], ref[2]) <= 28) {
-        uniformBorderCount += 1;
-      }
-      if (colorDist(data[bot], data[bot + 1], data[bot + 2], ref[0], ref[1], ref[2]) <= 28) {
-        uniformBorderCount += 1;
-      }
-    }
-    for (let y = 1; y < sh - 1; y += 1) {
-      const left = y * sw * 4;
-      const right = (y * sw + (sw - 1)) * 4;
-      if (colorDist(data[left], data[left + 1], data[left + 2], ref[0], ref[1], ref[2]) <= 28) {
-        uniformBorderCount += 1;
-      }
-      if (colorDist(data[right], data[right + 1], data[right + 2], ref[0], ref[1], ref[2]) <= 28) {
-        uniformBorderCount += 1;
-      }
-    }
-
-    if (uniformBorderCount / Math.max(1, borderTotal) < 0.88) {
-      trimmedImageCache.set(cacheKey, cacheKey);
-      return cacheKey;
-    }
-
-    for (let y = 0; y < sh; y += 1) {
-      for (let x = 0; x < sw; x += 1) {
-        const off = (y * sw + x) * 4;
-        if (colorDist(data[off], data[off + 1], data[off + 2], ref[0], ref[1], ref[2]) > 26) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-  }
-
-  if (maxX <= minX || maxY <= minY) {
-    trimmedImageCache.set(cacheKey, cacheKey);
-    return cacheKey;
-  }
-
-  const contentW = maxX - minX + 1;
-  const contentH = maxY - minY + 1;
-  const wRatio = contentW / sw;
-  const hRatio = contentH / sh;
-
-  // Skip trimming if already tight or if detection looks like a tiny speck
-  if ((wRatio > 0.92 && hRatio > 0.92) || wRatio < 0.14 || hRatio < 0.14) {
-    trimmedImageCache.set(cacheKey, cacheKey);
-    return cacheKey;
-  }
-
-  const invScale = 1 / sampleScale;
-  const padX = Math.round(contentW * invScale * 0.025);
-  const padY = Math.round(contentH * invScale * 0.025);
-  const cropX = Math.max(0, Math.floor(minX * invScale) - padX);
-  const cropY = Math.max(0, Math.floor(minY * invScale) - padY);
-  const cropRight = Math.min(naturalW, Math.ceil((maxX + 1) * invScale) + padX);
-  const cropBottom = Math.min(naturalH, Math.ceil((maxY + 1) * invScale) + padY);
-  const cropW = Math.max(1, cropRight - cropX);
-  const cropH = Math.max(1, cropBottom - cropY);
-
-  const outMax = 900;
-  const outScale = Math.min(1, outMax / Math.max(cropW, cropH));
-  const outW = Math.max(1, Math.round(cropW * outScale));
-  const outH = Math.max(1, Math.round(cropH * outScale));
-
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = outW;
-  outCanvas.height = outH;
-  const octx = outCanvas.getContext('2d');
-  if (!octx) return cacheKey;
-
-  try {
-    octx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
-    const trimmedUrl = outCanvas.toDataURL(useAlphaTrim ? 'image/webp' : 'image/jpeg', 0.9);
-    const result = trimmedUrl.startsWith('data:image/') ? trimmedUrl : cacheKey;
-    trimmedImageCache.set(cacheKey, result);
-    return result;
-  } catch {
-    trimmedImageCache.set(cacheKey, cacheKey);
-    return cacheKey;
-  }
+  /** Set true only for above-the-fold hero/first-row product visuals. */
+  eager?: boolean;
 }
 
 export const GarmentVisual: React.FC<GarmentVisualProps> = ({
@@ -208,49 +22,18 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
   alt,
   mode = 'garment',
   className = '',
+  eager = false,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const [hoverImgFailed, setHoverImgFailed] = useState(false);
-  const [displaySrc, setDisplaySrc] = useState<string | undefined>(() =>
-    imageUrl ? trimmedImageCache.get(imageUrl) ?? imageUrl : undefined
-  );
-  const [displayHoverSrc, setDisplayHoverSrc] = useState<string | undefined>(() =>
-    hoverImageUrl ? trimmedImageCache.get(hoverImageUrl) ?? hoverImageUrl : undefined
-  );
 
   useEffect(() => {
     setImgFailed(false);
-    if (!imageUrl) {
-      setDisplaySrc(undefined);
-      return;
-    }
-    setDisplaySrc(trimmedImageCache.get(imageUrl) ?? imageUrl);
   }, [imageUrl]);
 
   useEffect(() => {
     setHoverImgFailed(false);
-    if (!hoverImageUrl) {
-      setDisplayHoverSrc(undefined);
-      return;
-    }
-    setDisplayHoverSrc(trimmedImageCache.get(hoverImageUrl) ?? hoverImageUrl);
   }, [hoverImageUrl]);
-
-  const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
-    if (!imageUrl || trimmedImageCache.has(imageUrl)) return;
-    const trimmed = computeTrimmedImageUrl(e.currentTarget, imageUrl);
-    if (trimmed !== imageUrl) {
-      setDisplaySrc(trimmed);
-    }
-  };
-
-  const handleHoverImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
-    if (!hoverImageUrl || trimmedImageCache.has(hoverImageUrl)) return;
-    const trimmed = computeTrimmedImageUrl(e.currentTarget, hoverImageUrl);
-    if (trimmed !== hoverImageUrl) {
-      setDisplayHoverSrc(trimmed);
-    }
-  };
 
   if (mode === 'motif') {
     return (
@@ -271,9 +54,9 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
     );
   }
 
-  const hasPrimaryImage = Boolean(displaySrc && displaySrc.trim().length > 0 && !imgFailed);
+  const hasPrimaryImage = Boolean(imageUrl && imageUrl.trim().length > 0 && !imgFailed);
   const hasHoverImage = Boolean(
-    displayHoverSrc && displayHoverSrc.trim().length > 0 && !hoverImgFailed
+    hoverImageUrl && hoverImageUrl.trim().length > 0 && !hoverImgFailed
   );
 
   return (
@@ -296,10 +79,11 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
       >
         {hasPrimaryImage ? (
           <img
-            src={displaySrc}
+            src={imageUrl}
             alt={alt}
+            loading={eager ? 'eager' : 'lazy'}
+            decoding="async"
             referrerPolicy="no-referrer"
-            onLoad={handleImageLoad}
             onError={() => setImgFailed(true)}
             className="h-full w-full object-contain drop-shadow-[0_16px_26px_rgba(2,2,10,0.65)] transition-transform duration-300 group-hover:scale-[1.04]"
           />
@@ -314,10 +98,11 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
           className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-3 opacity-0 transition-opacity duration-300 group-hover:opacity-100 sm:p-4"
         >
           <img
-            src={displayHoverSrc}
+            src={hoverImageUrl}
             alt=""
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
-            onLoad={handleHoverImageLoad}
             onError={() => setHoverImgFailed(true)}
             className="h-full w-full object-contain drop-shadow-[0_16px_26px_rgba(2,2,10,0.65)] transition-transform duration-300 group-hover:scale-[1.04]"
           />

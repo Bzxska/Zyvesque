@@ -156,6 +156,8 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                     <img
                       src={url}
                       alt={`${product.name} ${idx + 1}`}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-contain"
                     />

@@ -11,6 +11,14 @@ export interface StoreCategory {
   id: string;
   label: string;
 }
+
+export interface StoreCollection {
+  id: string;
+  name: string;
+  kicker?: string;
+  subtitle?: string;
+  active: boolean;
+}
 export type GarmentType = 'hoodie' | 'tee' | 'jacket' | 'cargo' | 'cap' | 'beanie';
 export type MotifType = 'spike' | 'chain' | 'fluid' | 'reticle' | 'orb' | 'crest';
 export type OrderStatus = 'pending_verification' | 'verified' | 'shipped' | 'cancelled';
@@ -54,6 +62,7 @@ export interface Product {
   featured?: boolean;
   displayOrder?: number;
   dropTag?: string;
+  collectionId?: string;
   releaseAt?: string;
   restockAt?: string;
   imageUrl?: string;
@@ -75,6 +84,26 @@ export interface CartItem {
   size: string;
   unitPrice: number;
   quantity: number;
+  originalUnitPrice?: number;
+  bundleId?: string;
+  bundleName?: string;
+  bundleInstanceId?: string;
+}
+
+export interface ProductBundleItem {
+  productId: string;
+  quantity: number;
+}
+
+export interface ProductBundle {
+  id: string;
+  name: string;
+  description?: string;
+  bundlePrice: number;
+  items: ProductBundleItem[];
+  imageUrl?: string;
+  featured?: boolean;
+  active: boolean;
 }
 
 export interface OrderItem {
@@ -129,16 +158,6 @@ export interface PublicOrderStatus {
   paymentExpiresAt?: string;
   createdAtMs: number;
   updatedAtMs: number;
-}
-
-export interface PromoCode {
-  code: string;
-  type: 'percent' | 'fixed';
-  value: number;
-  minSubtotal?: number;
-  expiresAt?: string;
-  maxUses?: number;
-  active: boolean;
 }
 
 export interface TopSizeRow {
@@ -366,7 +385,8 @@ export interface StoreConfig {
   frontPageProductLimit?: number;
   productCardDisplay?: Partial<ProductCardDisplay>;
   categories?: StoreCategory[];
-  promoCodes?: PromoCode[];
+  collections?: StoreCollection[];
+  bundles?: ProductBundle[];
   sizeCharts?: StoreSizeCharts;
   siteContent?: Partial<SiteContent>;
   textOffsets?: Record<string, TextOffset>;
@@ -385,7 +405,6 @@ export interface CheckoutFormInput {
   senderBankName: string;
   senderAccountName: string;
   transferNote: string;
-  promoCode?: string;
 }
 
 export type CheckoutFieldErrors = Partial<Record<keyof CheckoutFormInput, string>>;

@@ -82,7 +82,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       <nav
         aria-label="Гар утасны үндсэн цэс"
         aria-hidden={!isVisible}
-        className={`mx-auto flex max-w-[420px] items-stretch justify-around gap-0.5 rounded-2xl border border-[rgba(132,124,250,0.3)] bg-[#060616]/90 px-1.5 py-1 shadow-[0_14px_40px_rgba(2,2,12,0.85),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl transition-all duration-300 ease-out motion-reduce:transition-none ${
+        className={`mx-auto flex max-w-[420px] items-stretch justify-around gap-0.5 rounded-2xl border border-[rgba(132,124,250,0.3)] bg-[#060616]/94 px-1.5 py-1 shadow-[0_14px_40px_rgba(2,2,12,0.85),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-md transition-all duration-300 ease-out motion-reduce:transition-none ${
           isVisible
             ? 'pointer-events-auto translate-y-0 opacity-100'
             : 'pointer-events-none translate-y-[calc(100%+1.5rem)] opacity-0'

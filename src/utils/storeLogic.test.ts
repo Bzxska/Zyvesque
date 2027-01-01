@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  allocateBundleLinePrices,
+  buildBundleCartItems,
   buildDefaultCustomSizeChartForProduct,
   buildFormattedShippingAddress,
   buildOrderItemsSummary,
@@ -13,7 +15,6 @@ import {
   computeDropCountdown,
   computePeriodComparison,
   computeProfitMetrics,
-  computePromoUsageFromOrders,
   computeRevenueTrendSeries,
   computeSalesMetrics,
   computeSizeDemandStats,
@@ -24,11 +25,14 @@ import {
   createDeletedCustomTextSnapshot,
   createDeletedFieldSnapshot,
   datetimeLocalInputToIso,
+  evaluateBundle,
   filterOrders,
   filterOrdersByDateRange,
   filterProducts,
   formatCurrency,
+  generateBundleId,
   generateCategoryId,
+  generateCollectionId,
   generateOrderNumber,
   getCategoryLabel,
   getFeaturedProducts,
@@ -38,6 +42,8 @@ import {
   getOrderStatusLabel,
   getSizeStock,
   getTotalProductStock,
+  groupCartForDisplay,
+  groupProductsByCollection,
   hasLowStockWarning,
   hasVisibleText,
   isDropBannerActive,
@@ -45,8 +51,6 @@ import {
   isProductOutOfStock,
   isProductReleased,
   isProductScheduled,
-  isPromoExpired,
-  isPromoUsageExhausted,
   isoToDatetimeLocalInput,
   matchesOrderLookup,
   matchesOrderPhone,
@@ -59,7 +63,10 @@ import {
   reconcileCartWithCatalog,
   resolveProductSizeChart,
   resolveStoreCategories,
+  resolveStoreCollections,
   resolveStoreSizeCharts,
+  sanitizeBundles,
+  sanitizeCollections,
   sanitizeCustomSizeChart,
   sanitizeCustomTexts,
   sanitizeTextOffsets,
@@ -68,7 +75,6 @@ import {
   sortProductsByOption,
   syncSizeStockDraft,
   validateCheckoutForm,
-  validatePromoCode,
   validateStructuredDeliveryAddress,
 } from './storeLogic';
 import {
@@ -78,7 +84,7 @@ import {
 } from '../data/mongoliaLocations';
 import { MONGOLIAN_BANKS, OTHER_BANK_OPTION } from '../data/mongoliaBanks';
 import { computeDragSnap, createDocBox } from './textAlignment';
-import type { CartItem, Order, Product, PromoCode } from '../types/store';
+import type { CartItem, Order, Product, ProductBundle } from '../types/store';
 
 const sampleCart: CartItem[] = [
   {
@@ -440,7 +446,7 @@ test('recommendSize maps height, weight, and fitPreference to accurate top and b
 
 test('mergeSiteContent overrides supplied non-empty strings and falls back to defaults', () => {
   const fullDefault = mergeSiteContent(undefined);
-  assert.equal(fullDefault.navCollection, 'Цуглуулга');
+  assert.equal(fullDefault.navCollection, 'Бүх бараа');
   assert.equal(fullDefault.navLookbook, 'Захиалах заавар');
   assert.ok(fullDefault.footerTagline.includes("N47°55'06.680''"));
   assert.ok(fullDefault.footerTagline.toLowerCase().includes('zyvesque'));
@@ -552,33 +558,6 @@ test('per-size stock helpers track sizeStock, sold-out sizes, low-stock warnings
   assert.equal(featured.length, 2);
 });
 
-test('validatePromoCode and calculateOrderSummary apply percent and fixed discounts accurately', () => {
-  const promos: PromoCode[] = [
-    { code: 'ZYV10', type: 'percent', value: 10, minSubtotal: 100, active: true },
-    { code: 'SAVE50', type: 'fixed', value: 50, active: true },
-    { code: 'OLD', type: 'percent', value: 30, active: false },
-  ];
-
-  assert.equal(validatePromoCode('old', 500, promos).valid, false);
-  assert.equal(validatePromoCode('zyv10', 80, promos).valid, false);
-
-  const okPct = validatePromoCode(' zyv10 ', 200, promos);
-  assert.equal(okPct.valid, true);
-  assert.equal(okPct.discountAmount, 20);
-
-  const summary = calculateOrderSummary(
-    [sampleCart[1]], // subtotal = 176
-    { freeShippingThreshold: 150, flatShippingFee: 18, promoCodes: promos },
-    'SAVE50'
-  );
-  // discountedSubtotal = 176 - 50 = 126 (< 150 threshold -> shipping 18 -> total 144)
-  assert.equal(summary.subtotal, 176);
-  assert.equal(summary.discountAmount, 50);
-  assert.equal(summary.appliedPromoCode, 'SAVE50');
-  assert.equal(summary.shippingFee, 18);
-  assert.equal(summary.total, 144);
-});
-
 test('date range analytics, period comparisons, and trend series aggregate periods properly', () => {
   const DAY = 24 * 60 * 60 * 1000;
   const nowMs = new Date(2026, 10, 14, 15, 0, 0).getTime();
@@ -678,10 +657,8 @@ test('resolveStoreSizeCharts and ordersToCsv reflect custom charts and status la
         items: [],
         itemsCount: 1,
         subtotal: 200000,
-        discountAmount: 20000,
-        promoCode: 'ZYV10',
         shippingFee: 0,
-        total: 180000,
+        total: 200000,
         paymentMethod: 'bank_transfer',
         bankTransferRef: 'Bat 99112233',
         senderBankName: 'Khan',
@@ -694,8 +671,7 @@ test('resolveStoreSizeCharts and ordersToCsv reflect custom charts and status la
     customContent
   );
   assert.ok(csv.includes('Төлбөр орсон'));
-  assert.ok(csv.includes('ZYV10'));
-  assert.ok(csv.includes('20000'));
+  assert.ok(csv.includes('200000'));
 });
 
 test('both category and individual garment size charts resolve, sanitize, and recommend accurately', () => {
@@ -1704,110 +1680,6 @@ test('reconcileCartWithCatalog drops inactive/scheduled/sold-out items, clamps q
   assert.equal(reconciled[0].quantity, 2);
 });
 
-test('promo code expiry dates, maxUses limits, and order usage counting enforce restrictions accurately', () => {
-  const now = Date.UTC(2026, 11, 20, 12, 0, 0);
-  const promos: PromoCode[] = [
-    {
-      code: 'FLASH20',
-      type: 'percent',
-      value: 20,
-      expiresAt: new Date(now - 60_000).toISOString(),
-      active: true,
-    },
-    {
-      code: 'VIP50',
-      type: 'fixed',
-      value: 50000,
-      expiresAt: new Date(now + 3600_000).toISOString(),
-      maxUses: 3,
-      active: true,
-    },
-  ];
-
-  assert.equal(isPromoExpired(promos[0], now), true);
-  assert.equal(isPromoExpired(promos[1], now), false);
-
-  const expiredRes = validatePromoCode('FLASH20', 200000, promos, { nowMs: now });
-  assert.equal(expiredRes.valid, false);
-  assert.match(expiredRes.error ?? '', /хугацаа дууссан/i);
-
-  // Under maxUses limit -> valid
-  assert.equal(isPromoUsageExhausted(promos[1], { VIP50: 2 }), false);
-  const validLimited = validatePromoCode('VIP50', 200000, promos, {
-    nowMs: now,
-    usageCounts: { VIP50: 2 },
-  });
-  assert.equal(validLimited.valid, true);
-  assert.equal(validLimited.discountAmount, 50000);
-
-  // At maxUses limit -> rejected
-  assert.equal(isPromoUsageExhausted(promos[1], { VIP50: 3 }), true);
-  const maxedOut = calculateOrderSummary(
-    [sampleCart[0]],
-    { freeShippingThreshold: 1000, flatShippingFee: 10, promoCodes: promos },
-    'VIP50',
-    { nowMs: now, usageCounts: { VIP50: 3 } }
-  );
-  assert.equal(maxedOut.appliedPromoCode, undefined);
-  assert.equal(maxedOut.discountAmount, 0);
-  assert.match(maxedOut.promoError ?? '', /хязгаар дууссан/i);
-
-  // computePromoUsageFromOrders ignores cancelled orders
-  const sampleOrders: Order[] = [
-    {
-      id: 'o1',
-      orderNumber: 'ZYV-1',
-      userId: 'u1',
-      customerName: 'A',
-      customerEmail: 'a@b.c',
-      customerPhone: '99112233',
-      shippingAddress: 'UB',
-      city: 'UB',
-      postalCode: '00000',
-      items: [],
-      itemsCount: 1,
-      subtotal: 200000,
-      promoCode: 'vip50',
-      discountAmount: 50000,
-      shippingFee: 0,
-      total: 150000,
-      paymentMethod: 'bank_transfer',
-      bankTransferRef: 'A 99112233',
-      senderBankName: 'Khan',
-      senderAccountName: 'A',
-      status: 'verified',
-      createdAtMs: now,
-      updatedAtMs: now,
-    },
-    {
-      id: 'o2',
-      orderNumber: 'ZYV-2',
-      userId: 'u2',
-      customerName: 'B',
-      customerEmail: 'b@b.c',
-      customerPhone: '88112233',
-      shippingAddress: 'UB',
-      city: 'UB',
-      postalCode: '00000',
-      items: [],
-      itemsCount: 1,
-      subtotal: 200000,
-      promoCode: 'VIP50',
-      discountAmount: 50000,
-      shippingFee: 0,
-      total: 150000,
-      paymentMethod: 'bank_transfer',
-      bankTransferRef: 'B 88112233',
-      senderBankName: 'Khan',
-      senderAccountName: 'B',
-      status: 'cancelled',
-      createdAtMs: now,
-      updatedAtMs: now,
-    },
-  ];
-  assert.deepEqual(computePromoUsageFromOrders(sampleOrders), { VIP50: 1 });
-});
-
 test('sortProductsByOption orders products by price, createdAt timestamps, and displayOrder fallback', () => {
   const base = {
     description: 'Heavyweight piece',
@@ -2011,7 +1883,219 @@ test('computeProfitMetrics handles discounts, missing costs, cancelled exclusion
   assert.equal(verifiedOnly.grossProfit, 170000);
 });
 
+test('package deal bundles sanitize, evaluate stock/savings, allocate exact prices, group cart items, and reconcile cleanly', () => {
+  const hoodie: Product = {
+    id: 'p-hoodie',
+    sku: 'ZYV-H1',
+    name: 'Heavy Hoodie',
+    category: 'Hoodies',
+    price: 250000,
+    description: 'Warm',
+    fabricSpec: '520 GSM',
+    motifType: 'spike',
+    garmentType: 'hoodie',
+    sizes: ['M', 'L'],
+    stock: 4,
+    sizeStock: { M: 2, L: 2 },
+    active: true,
+  };
+  const tee: Product = {
+    id: 'p-tee',
+    sku: 'ZYV-T1',
+    name: 'Boxy Tee',
+    category: 'Tees',
+    price: 100000,
+    description: 'Light',
+    fabricSpec: '280 GSM',
+    motifType: 'fluid',
+    garmentType: 'tee',
+    sizes: ['M', 'L'],
+    stock: 0,
+    sizeStock: { M: 0, L: 0 },
+    unlimitedStock: true,
+    active: true,
+  };
 
+  const generatedId = generateBundleId('Winter Set', ['winter-set']);
+  assert.ok(generatedId.length > 0 && generatedId !== 'winter-set');
 
+  const sanitized = sanitizeBundles([
+    {
+      id: 'winter-pack',
+      name: '  Winter Pack  ',
+      bundlePrice: 400000,
+      items: [
+        { productId: 'p-hoodie', quantity: 1 },
+        { productId: 'p-tee', quantity: 2 },
+        { productId: 'p-tee', quantity: 1 }, // duplicate merges up to 3
+      ],
+      active: true,
+      featured: true,
+    },
+    {
+      id: 'bad-empty',
+      name: 'Empty',
+      bundlePrice: 10000,
+      items: [],
+      active: true,
+    },
+  ]);
+  assert.equal(sanitized.length, 1);
+  assert.equal(sanitized[0].name, 'Winter Pack');
+  assert.deepEqual(sanitized[0].items, [
+    { productId: 'p-hoodie', quantity: 1 },
+    { productId: 'p-tee', quantity: 3 },
+  ]);
 
+  const bundle: ProductBundle = sanitized[0];
+  const evaluation = evaluateBundle(bundle, [hoodie, tee]);
+  assert.equal(evaluation.available, true);
+  assert.equal(evaluation.regularPrice, 550000); // 250k + 3*100k
+  assert.equal(evaluation.savingsAmount, 150000);
+  assert.equal(evaluation.savingsPct, 27);
+
+  // Price allocation sums cleanly to bundlePrice
+  const allocated = allocateBundleLinePrices(
+    [
+      { regularPrice: hoodie.price, quantity: 1 },
+      { regularPrice: tee.price, quantity: 3 },
+    ],
+    400000
+  );
+  const sumAllocated = allocated[0] * 1 + allocated[1] * 3;
+  assert.ok(Math.abs(sumAllocated - 400000) < 0.05);
+
+  const bundleCartItems = buildBundleCartItems(
+    bundle,
+    [
+      { product: hoodie, size: 'L', quantity: 1 },
+      { product: tee, size: 'M', quantity: 3 },
+    ],
+    'bnd_test_1'
+  );
+  const summary = calculateOrderSummary(bundleCartItems, {
+    freeShippingThreshold: 500000,
+    flatShippingFee: 10000,
+  });
+  assert.ok(Math.abs(summary.subtotal - 400000) < 0.05);
+
+  const grouped = groupCartForDisplay([
+    ...bundleCartItems,
+    {
+      productId: hoodie.id,
+      sku: hoodie.sku,
+      name: hoodie.name,
+      category: hoodie.category,
+      garmentType: hoodie.garmentType,
+      motifType: hoodie.motifType,
+      size: 'M',
+      unitPrice: hoodie.price,
+      quantity: 1,
+    },
+  ]);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].kind, 'bundle');
+  assert.equal(grouped[1].kind, 'single');
+  if (grouped[0].kind === 'bundle') {
+    assert.equal(grouped[0].regularTotal, 550000);
+    assert.equal(grouped[0].savingsAmount, 150000);
+  }
+
+  // Reconcile preserves valid bundle including unlimitedStock item
+  const kept = reconcileCartWithCatalog(bundleCartItems, [hoodie, tee], Date.now(), [bundle]);
+  assert.equal(kept.length, 2);
+  assert.equal(kept[1].quantity, 3);
+
+  // Reconcile drops bundle if deactivated
+  const dropped = reconcileCartWithCatalog(
+    bundleCartItems,
+    [hoodie, tee],
+    Date.now(),
+    [{ ...bundle, active: false }]
+  );
+  assert.equal(dropped.length, 0);
+
+  // Evaluate flags insufficient stock when hoodie only has 1 left and bundle requires 3
+  const lowHoodie: Product = { ...hoodie, stock: 1, sizeStock: { M: 1, L: 0 } };
+  const bigBundle: ProductBundle = {
+    ...bundle,
+    items: [{ productId: 'p-hoodie', quantity: 2 }],
+  };
+  assert.equal(evaluateBundle(bigBundle, [lowHoodie, tee]).available, false);
+});
+
+test('collection helpers generate unique IDs, sanitize records, and group products by active collection order', () => {
+  const id1 = generateCollectionId('Midnight Collection', []);
+  assert.equal(id1, 'col-midnight-collection');
+  const id2 = generateCollectionId('Midnight Collection', [id1]);
+  assert.equal(id2, 'col-midnight-collection-2');
+  const cyrillicId = generateCollectionId('Өвлийн Цуврал', []);
+  assert.ok(cyrillicId.startsWith('col-'));
+
+  const sanitized = sanitizeCollections([
+    { id: 'col-a', name: '  Drop 01  ', kicker: ' 2026 ', subtitle: ' First drop ', active: true },
+    { id: 'col-a', name: 'Duplicate ID', active: true },
+    { id: 'col-hidden', name: 'Archived Drop', active: false },
+    { id: 'x', name: 'Too Short ID', active: true },
+    { id: 'col-b', name: 'A', active: true },
+    { id: 'col-c', name: 'Core Essentials', active: true },
+    null,
+  ]);
+  assert.equal(sanitized.length, 3);
+  assert.deepEqual(sanitized[0], {
+    id: 'col-a',
+    name: 'Drop 01',
+    kicker: '2026',
+    subtitle: 'First drop',
+    active: true,
+  });
+  assert.equal(sanitized[1].id, 'col-hidden');
+  assert.equal(sanitized[1].active, false);
+  assert.equal(sanitized[2].id, 'col-c');
+
+  const makeProduct = (id: string, collectionId?: string): Product => ({
+    id,
+    name: `Item ${id}`,
+    sku: `ZYV-${id.toUpperCase()}`,
+    category: 'Hoodies',
+    price: 200000,
+    description: 'Heavyweight piece',
+    fabricSpec: '500 GSM',
+    motifType: 'fluid',
+    garmentType: 'hoodie',
+    sizes: ['M', 'L'],
+    stock: 10,
+    collectionId,
+    active: true,
+  });
+
+  const p1 = makeProduct('p1', 'col-c');
+  const p2 = makeProduct('p2', 'col-a');
+  const p3 = makeProduct('p3', 'col-hidden');
+  const p4 = makeProduct('p4');
+
+  const groups = groupProductsByCollection([p1, p2, p3, p4], sanitized);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].collection?.id, 'col-a');
+  assert.deepEqual(groups[0].products.map((p) => p.id), ['p2']);
+  assert.equal(groups[1].collection?.id, 'col-c');
+  assert.deepEqual(groups[1].products.map((p) => p.id), ['p1']);
+  assert.equal(groups[2].collection, null);
+  assert.deepEqual(groups[2].products.map((p) => p.id), ['p3', 'p4']);
+
+  // Empty active collections returns single ungrouped bucket
+  const ungrouped = groupProductsByCollection([p1, p4], [{ id: 'col-hidden', name: 'Hidden', active: false }]);
+  assert.equal(ungrouped.length, 1);
+  assert.equal(ungrouped[0].collection, null);
+  assert.deepEqual(ungrouped[0].products.map((p) => p.id), ['p1', 'p4']);
+
+  // Single active collection (Midnight Collection default) absorbs unassigned products
+  const defaults = resolveStoreCollections(undefined);
+  assert.equal(defaults.length, 1);
+  assert.equal(defaults[0].name, 'Midnight Collection');
+  const singleGroups = groupProductsByCollection([p1, p4], defaults);
+  assert.equal(singleGroups.length, 1);
+  assert.equal(singleGroups[0].collection?.name, 'Midnight Collection');
+  assert.deepEqual(singleGroups[0].products.map((p) => p.id), ['p1', 'p4']);
+});
 

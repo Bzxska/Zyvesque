@@ -12,12 +12,9 @@ import type {
   Order,
   OrderStatus,
   Product,
+  ProductBundle,
   ProductCategory,
-  ProductCostMap,
   ProductCustomSizeChart,
-  ProductProfitStat,
-  ProfitMetrics,
-  PromoCode,
   SalesMetrics,
   SiteContent,
   StoreCategory,
@@ -28,7 +25,6 @@ import type {
   TextStyleOverride,
   TopProductStat,
   TopSizeRow,
-  UnitProfitStats,
 } from '../types/store';
 
 export type { BottomSizeRow, ProductCustomSizeChart, TopSizeRow };
@@ -290,96 +286,6 @@ export function calculateShipping(
   return Math.max(0, Math.round(config.flatShippingFee * 100) / 100);
 }
 
-export interface PromoValidationOptions {
-  nowMs?: number;
-  usageCounts?: Record<string, number>;
-}
-
-export function isPromoExpired(
-  promo: Pick<PromoCode, 'expiresAt'>,
-  nowMs: number = Date.now()
-): boolean {
-  const raw = String(promo.expiresAt ?? '').trim();
-  if (!raw) return false;
-  const parsed = Date.parse(raw);
-  if (!Number.isFinite(parsed)) return false;
-  return parsed <= nowMs;
-}
-
-export function isPromoUsageExhausted(
-  promo: Pick<PromoCode, 'code' | 'maxUses'>,
-  usageCounts?: Record<string, number>
-): boolean {
-  const maxUses = typeof promo.maxUses === 'number' ? Math.floor(promo.maxUses) : 0;
-  if (maxUses <= 0) return false;
-  const key = promo.code.trim().toUpperCase();
-  const used = Math.max(0, Math.floor(Number(usageCounts?.[key] ?? 0) || 0));
-  return used >= maxUses;
-}
-
-export function computePromoUsageFromOrders(orders: Order[]): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const order of orders) {
-    if (order.status === 'cancelled') continue;
-    const code = String(order.promoCode ?? '').trim().toUpperCase();
-    if (!code) continue;
-    counts[code] = (counts[code] ?? 0) + 1;
-  }
-  return counts;
-}
-
-export function validatePromoCode(
-  codeInput: string,
-  subtotal: number,
-  promoCodes?: PromoCode[],
-  options?: PromoValidationOptions
-): {
-  valid: boolean;
-  promo?: PromoCode;
-  discountAmount: number;
-  error?: string;
-} {
-  const normalized = codeInput.trim().toUpperCase();
-  if (!normalized) {
-    return { valid: false, discountAmount: 0, error: 'Промо код оруулна уу.' };
-  }
-  const found = (promoCodes ?? []).find((p) => p.code.trim().toUpperCase() === normalized);
-  if (!found || !found.active) {
-    return { valid: false, discountAmount: 0, error: 'Идэвхтэй промо код олдсонгүй.' };
-  }
-  const nowMs = options?.nowMs ?? Date.now();
-  if (isPromoExpired(found, nowMs)) {
-    return { valid: false, discountAmount: 0, error: 'Энэ промо кодын хугацаа дууссан байна.' };
-  }
-  if (isPromoUsageExhausted(found, options?.usageCounts)) {
-    return {
-      valid: false,
-      discountAmount: 0,
-      error: 'Энэ промо кодын ашиглах хязгаар дууссан байна.',
-    };
-  }
-  const minSub = Math.max(0, Number(found.minSubtotal ?? 0));
-  if (subtotal < minSub) {
-    return {
-      valid: false,
-      discountAmount: 0,
-      error: `Энэ код ${formatCurrency(minSub)}-с дээш худалдан авалтад үйлчилнэ.`,
-    };
-  }
-  let discountAmount = 0;
-  if (found.type === 'percent') {
-    const pct = Math.min(100, Math.max(0, Number(found.value) || 0));
-    discountAmount = Math.round((subtotal * pct) / 100);
-  } else {
-    discountAmount = Math.min(subtotal, Math.max(0, Math.round(Number(found.value) || 0)));
-  }
-  return {
-    valid: true,
-    promo: found,
-    discountAmount,
-  };
-}
-
 export function calculateOrderTotals(
   items: CartItem[],
   config: Pick<StoreConfig, 'freeShippingThreshold' | 'flatShippingFee'>
@@ -393,47 +299,14 @@ export function calculateOrderTotals(
 
 export function calculateOrderSummary(
   items: CartItem[],
-  config: Pick<StoreConfig, 'freeShippingThreshold' | 'flatShippingFee' | 'promoCodes'>,
-  promoCodeInput?: string,
-  options?: PromoValidationOptions
+  config: Pick<StoreConfig, 'freeShippingThreshold' | 'flatShippingFee'>
 ): {
   itemsCount: number;
   subtotal: number;
-  discountAmount: number;
-  appliedPromoCode?: string;
-  promoError?: string;
   shippingFee: number;
   total: number;
 } {
-  const itemsCount = items.reduce((acc, item) => acc + Math.max(0, Math.floor(item.quantity)), 0);
-  const subtotal = calculateSubtotal(items);
-
-  let discountAmount = 0;
-  let appliedPromoCode: string | undefined;
-  let promoError: string | undefined;
-
-  if (promoCodeInput && promoCodeInput.trim().length > 0) {
-    const check = validatePromoCode(promoCodeInput, subtotal, config.promoCodes, options);
-    if (check.valid && check.promo) {
-      discountAmount = check.discountAmount;
-      appliedPromoCode = check.promo.code;
-    } else {
-      promoError = check.error;
-    }
-  }
-
-  const discountedSubtotal = Math.max(0, Math.round((subtotal - discountAmount) * 100) / 100);
-  const shippingFee = calculateShipping(discountedSubtotal, config);
-  const total = Math.round((discountedSubtotal + shippingFee) * 100) / 100;
-  return {
-    itemsCount,
-    subtotal,
-    discountAmount,
-    appliedPromoCode,
-    promoError,
-    shippingFee,
-    total,
-  };
+  return calculateOrderTotals(items, config);
 }
 
 export function truncateForBlueprint(value: string, maxLen: number): string {
@@ -768,10 +641,8 @@ export function ordersToCsv(orders: Order[], content?: SiteContent): string {
     'Илгээгчийн данс',
     'Ширхэг',
     'Дүн',
-    'Хөнгөлөлт',
     'Хүргэлтийн төлбөр',
     'Нийт дүн',
-    'Промо код',
     'Баталгаажуулсан',
     'Админ тэмдэглэл',
   ];
@@ -787,10 +658,8 @@ export function ordersToCsv(orders: Order[], content?: SiteContent): string {
     order.senderAccountName,
     order.itemsCount,
     Math.round(order.subtotal),
-    Math.round(order.discountAmount ?? 0),
     Math.round(order.shippingFee),
     Math.round(order.total),
-    order.promoCode ?? '',
     order.verifiedBy ?? '',
     order.adminNotes ?? '',
   ]);
@@ -2406,6 +2275,13 @@ export function loadPersistedCart(): CartItem[] {
       if (!productId || !sku || !name || !size || !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(quantity) || quantity <= 0) {
         continue;
       }
+      const origPriceRaw = Number(rec.originalUnitPrice);
+      const bundleId = typeof rec.bundleId === 'string' && rec.bundleId.trim() ? rec.bundleId.trim() : undefined;
+      const bundleName = typeof rec.bundleName === 'string' && rec.bundleName.trim() ? rec.bundleName.trim() : undefined;
+      const bundleInstanceId =
+        typeof rec.bundleInstanceId === 'string' && rec.bundleInstanceId.trim()
+          ? rec.bundleInstanceId.trim()
+          : undefined;
       out.push({
         productId,
         sku,
@@ -2421,6 +2297,10 @@ export function loadPersistedCart(): CartItem[] {
         size,
         unitPrice,
         quantity: Math.min(99, quantity),
+        ...(Number.isFinite(origPriceRaw) && origPriceRaw >= 0 ? { originalUnitPrice: origPriceRaw } : {}),
+        ...(bundleId ? { bundleId } : {}),
+        ...(bundleName ? { bundleName } : {}),
+        ...(bundleInstanceId ? { bundleInstanceId } : {}),
       });
     }
     return out;
@@ -2448,311 +2328,143 @@ export function savePersistedCart(cart: CartItem[]): void {
 export function reconcileCartWithCatalog(
   cart: CartItem[],
   products: Product[],
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  bundles?: ProductBundle[]
 ): CartItem[] {
   if (cart.length === 0 || products.length === 0) return cart;
   const byId = new Map(products.map((p) => [p.id, p]));
+  const bundleById =
+    Array.isArray(bundles) ? new Map(bundles.filter((b) => b.active).map((b) => [b.id, b])) : null;
+
+  // Validate grouped bundle instances first if bundles list is provided
+  const invalidInstances = new Set<string>();
+  if (bundleById) {
+    const groups = new Map<string, CartItem[]>();
+    for (const item of cart) {
+      if (item.bundleInstanceId && item.bundleId) {
+        const list = groups.get(item.bundleInstanceId) ?? [];
+        list.push(item);
+        groups.set(item.bundleInstanceId, list);
+      }
+    }
+    for (const [instanceId, items] of groups.entries()) {
+      const bId = items[0]?.bundleId;
+      const bundle = bId ? bundleById.get(bId) : undefined;
+      if (!bundle) {
+        invalidInstances.add(instanceId);
+        continue;
+      }
+      const allLiveAndInStock = items.every((it) => {
+        const live = byId.get(it.productId);
+        if (!live || !live.active || !isProductReleased(live, nowMs)) return false;
+        if (live.unlimitedStock) return true;
+        return getSizeStock(live, it.size) >= it.quantity;
+      });
+      if (!allLiveAndInStock) {
+        invalidInstances.add(instanceId);
+      }
+    }
+  }
+
   const reconciled: CartItem[] = [];
   for (const item of cart) {
+    if (item.bundleInstanceId && invalidInstances.has(item.bundleInstanceId)) {
+      continue;
+    }
     const live = byId.get(item.productId);
     if (!live || !live.active || !isProductReleased(live, nowMs)) {
       continue;
     }
-    const maxForSize = getSizeStock(live, item.size);
-    if (maxForSize <= 0) {
-      continue;
+    const isUnlimited = Boolean(live.unlimitedStock);
+    if (!isUnlimited) {
+      const maxForSize = getSizeStock(live, item.size);
+      if (maxForSize <= 0) {
+        continue;
+      }
+      const clampedQty = Math.max(1, Math.min(item.quantity, maxForSize));
+      if (item.bundleInstanceId && item.bundleId) {
+        const activeBundle = bundleById?.get(item.bundleId);
+        reconciled.push({
+          ...item,
+          sku: live.sku,
+          name: live.name,
+          category: live.category,
+          garmentType: live.garmentType,
+          motifType: live.motifType,
+          imageUrl: live.imageUrl,
+          originalUnitPrice: live.price,
+          bundleName: activeBundle?.name ?? item.bundleName,
+          quantity: clampedQty,
+        });
+      } else {
+        reconciled.push({
+          ...item,
+          sku: live.sku,
+          name: live.name,
+          category: live.category,
+          garmentType: live.garmentType,
+          motifType: live.motifType,
+          imageUrl: live.imageUrl,
+          unitPrice: live.price,
+          quantity: clampedQty,
+        });
+      }
+    } else if (item.bundleInstanceId && item.bundleId) {
+      const activeBundle = bundleById?.get(item.bundleId);
+      reconciled.push({
+        ...item,
+        sku: live.sku,
+        name: live.name,
+        category: live.category,
+        garmentType: live.garmentType,
+        motifType: live.motifType,
+        imageUrl: live.imageUrl,
+        originalUnitPrice: live.price,
+        bundleName: activeBundle?.name ?? item.bundleName,
+      });
+    } else {
+      reconciled.push({
+        ...item,
+        sku: live.sku,
+        name: live.name,
+        category: live.category,
+        garmentType: live.garmentType,
+        motifType: live.motifType,
+        imageUrl: live.imageUrl,
+        unitPrice: live.price,
+      });
     }
-    const clampedQty = Math.max(1, Math.min(item.quantity, maxForSize));
-    reconciled.push({
-      ...item,
-      sku: live.sku,
-      name: live.name,
-      category: live.category,
-      garmentType: live.garmentType,
-      motifType: live.motifType,
-      imageUrl: live.imageUrl,
-      unitPrice: live.price,
-      quantity: clampedQty,
-    });
   }
   return reconciled;
 }
 
-// =========================================================================
-// Admin Cost Price & Profit Analytics
-// =========================================================================
+// Re-exported focused domain modules for backward compatibility
+export {
+  MAX_BUNDLES,
+  MAX_BUNDLE_ITEMS,
+  generateBundleId,
+  sanitizeBundles,
+  type BundleEvaluation,
+  evaluateBundle,
+  allocateBundleLinePrices,
+  buildBundleCartItems,
+  type CartDisplayEntry,
+  groupCartForDisplay,
+} from './storeBundles';
 
-export function computeUnitProfit(
-  sellingPrice: number,
-  costPrice?: number | null
-): UnitProfitStats {
-  const safePrice = Number.isFinite(sellingPrice) ? Math.max(0, sellingPrice) : 0;
-  if (
-    costPrice === undefined ||
-    costPrice === null ||
-    typeof costPrice !== 'number' ||
-    !Number.isFinite(costPrice) ||
-    costPrice < 0
-  ) {
-    return {
-      sellingPrice: safePrice,
-      costPrice: null,
-      unitProfit: null,
-      marginPct: null,
-    };
-  }
-  const unitProfit = Math.round((safePrice - costPrice) * 100) / 100;
-  const marginPct = safePrice > 0 ? Math.round((unitProfit / safePrice) * 1000) / 10 : 0;
-  return {
-    sellingPrice: safePrice,
-    costPrice,
-    unitProfit,
-    marginPct,
-  };
-}
+export {
+  computeUnitProfit,
+  computeProfitMetrics,
+  isOrderPaymentExpired,
+  formatOrderCountdown,
+} from './storeProfit';
 
-export function computeProfitMetrics(
-  orders: Order[],
-  products: Product[],
-  productCosts: ProductCostMap,
-  options?: { verifiedOnly?: boolean }
-): ProfitMetrics {
-  const verifiedOnly = Boolean(options?.verifiedOnly);
-  const productById = new Map<string, Product>();
-  const productBySku = new Map<string, Product>();
-  for (const p of products) {
-    productById.set(p.id, p);
-    productBySku.set(p.sku.trim().toUpperCase(), p);
-  }
+export {
+  MAX_COLLECTIONS,
+  generateCollectionId,
+  sanitizeCollections,
+  resolveStoreCollections,
+  type CollectionProductGroup,
+  groupProductsByCollection,
+} from './storeCollections';
 
-  const resolveCost = (productId: string, sku: string): number | null => {
-    const direct = productCosts[productId];
-    if (typeof direct === 'number' && Number.isFinite(direct) && direct >= 0) {
-      return direct;
-    }
-    const cleanSku = sku.trim().toUpperCase();
-    const matched = productBySku.get(cleanSku);
-    if (matched) {
-      const byMatched = productCosts[matched.id];
-      if (typeof byMatched === 'number' && Number.isFinite(byMatched) && byMatched >= 0) {
-        return byMatched;
-      }
-    }
-    const lowerId = productId.toLowerCase();
-    const byLower = productCosts[lowerId];
-    if (typeof byLower === 'number' && Number.isFinite(byLower) && byLower >= 0) {
-      return byLower;
-    }
-    return null;
-  };
-
-  interface AccumRow {
-    productId: string;
-    sku: string;
-    name: string;
-    category: ProductCategory;
-    sellingPrice: number;
-    costPrice: number | null;
-    unitsSold: number;
-    netRevenue: number;
-    trackedRevenue: number;
-    totalCost: number;
-    hasMissingCostSale: boolean;
-    stock: number;
-  }
-
-  const rowMap = new Map<string, AccumRow>();
-  let inventorySellingValue = 0;
-  let inventoryCostValue = 0;
-  let inventoryPotentialProfit = 0;
-  let inventoryTrackedProducts = 0;
-
-  for (const p of products) {
-    const stock = getTotalProductStock(p);
-    const cost = resolveCost(p.id, p.sku);
-    inventorySellingValue += stock * Math.max(0, p.price);
-    if (cost !== null) {
-      inventoryTrackedProducts += 1;
-      inventoryCostValue += stock * cost;
-      inventoryPotentialProfit += stock * (p.price - cost);
-    }
-    rowMap.set(p.id, {
-      productId: p.id,
-      sku: p.sku,
-      name: p.name,
-      category: p.category,
-      sellingPrice: p.price,
-      costPrice: cost,
-      unitsSold: 0,
-      netRevenue: 0,
-      trackedRevenue: 0,
-      totalCost: 0,
-      hasMissingCostSale: false,
-      stock,
-    });
-  }
-
-  let totalOrders = 0;
-  let netRevenue = 0;
-  let trackedRevenue = 0;
-  let untrackedRevenue = 0;
-  let totalDiscounts = 0;
-  let totalCost = 0;
-  let missingCostUnits = 0;
-
-  for (const order of orders) {
-    if (order.status === 'cancelled') continue;
-    if (verifiedOnly && order.status !== 'verified' && order.status !== 'shipped') continue;
-
-    totalOrders += 1;
-    const orderItemsSubtotal = order.items.reduce(
-      (sum, item) => sum + Math.max(0, item.unitPrice) * Math.max(0, item.quantity),
-      0
-    );
-    const rawDiscount = Math.max(0, Number(order.discountAmount ?? 0) || 0);
-    const appliedDiscount = Math.min(orderItemsSubtotal, rawDiscount);
-    totalDiscounts += appliedDiscount;
-    const discountFactor =
-      orderItemsSubtotal > 0 ? (orderItemsSubtotal - appliedDiscount) / orderItemsSubtotal : 1;
-
-    for (const item of order.items) {
-      const qty = Math.max(0, Math.floor(item.quantity));
-      if (qty <= 0) continue;
-      const lineNetRev = Math.max(0, item.unitPrice) * qty * discountFactor;
-      netRevenue += lineNetRev;
-
-      const matchedProduct =
-        productById.get(item.productId) ?? productBySku.get(item.sku.trim().toUpperCase());
-      const rowKey = matchedProduct ? matchedProduct.id : item.productId || item.sku;
-      const cost = resolveCost(item.productId, item.sku);
-
-      let row = rowMap.get(rowKey);
-      if (!row) {
-        row = {
-          productId: rowKey,
-          sku: item.sku,
-          name: item.name,
-          category: item.category,
-          sellingPrice: item.unitPrice,
-          costPrice: cost,
-          unitsSold: 0,
-          netRevenue: 0,
-          trackedRevenue: 0,
-          totalCost: 0,
-          hasMissingCostSale: false,
-          stock: 0,
-        };
-        rowMap.set(rowKey, row);
-      }
-
-      row.unitsSold += qty;
-      row.netRevenue += lineNetRev;
-
-      if (cost !== null) {
-        const lineCost = cost * qty;
-        row.trackedRevenue += lineNetRev;
-        row.totalCost += lineCost;
-        trackedRevenue += lineNetRev;
-        totalCost += lineCost;
-      } else {
-        row.hasMissingCostSale = true;
-        untrackedRevenue += lineNetRev;
-        missingCostUnits += qty;
-      }
-    }
-  }
-
-  const byProduct: ProductProfitStat[] = Array.from(rowMap.values()).map((r) => {
-    const unit = computeUnitProfit(r.sellingPrice, r.costPrice);
-    const realizedProfit = Math.round((r.trackedRevenue - r.totalCost) * 100) / 100;
-    const realizedMarginPct =
-      r.trackedRevenue > 0 ? Math.round((realizedProfit / r.trackedRevenue) * 1000) / 10 : null;
-    const potentialProfit =
-      unit.unitProfit !== null ? Math.round(r.stock * unit.unitProfit * 100) / 100 : null;
-
-    return {
-      productId: r.productId,
-      sku: r.sku,
-      name: r.name,
-      category: r.category,
-      sellingPrice: r.sellingPrice,
-      costPrice: unit.costPrice,
-      unitProfit: unit.unitProfit,
-      marginPct: unit.marginPct,
-      unitsSold: r.unitsSold,
-      netRevenue: Math.round(r.netRevenue * 100) / 100,
-      totalCost: Math.round(r.totalCost * 100) / 100,
-      realizedProfit,
-      realizedMarginPct,
-      hasMissingCostSale: r.hasMissingCostSale,
-      stock: r.stock,
-      potentialProfit,
-    };
-  });
-
-  byProduct.sort(
-    (a, b) =>
-      b.realizedProfit - a.realizedProfit ||
-      b.netRevenue - a.netRevenue ||
-      (b.potentialProfit ?? -Infinity) - (a.potentialProfit ?? -Infinity)
-  );
-
-  const grossProfit = Math.round((trackedRevenue - totalCost) * 100) / 100;
-  const marginPct = trackedRevenue > 0 ? Math.round((grossProfit / trackedRevenue) * 1000) / 10 : 0;
-  const missingCostProductCount = products.filter(
-    (p) => resolveCost(p.id, p.sku) === null
-  ).length;
-
-  return {
-    totalOrders,
-    netRevenue: Math.round(netRevenue * 100) / 100,
-    trackedRevenue: Math.round(trackedRevenue * 100) / 100,
-    untrackedRevenue: Math.round(untrackedRevenue * 100) / 100,
-    totalDiscounts: Math.round(totalDiscounts * 100) / 100,
-    totalCost: Math.round(totalCost * 100) / 100,
-    grossProfit,
-    marginPct,
-    missingCostUnits,
-    missingCostProductCount,
-    inventorySellingValue: Math.round(inventorySellingValue * 100) / 100,
-    inventoryCostValue: Math.round(inventoryCostValue * 100) / 100,
-    inventoryPotentialProfit: Math.round(inventoryPotentialProfit * 100) / 100,
-    inventoryTrackedProducts,
-    byProduct,
-  };
-}
-
-export function isOrderPaymentExpired(
-  order: { status: OrderStatus; paymentExpiresAt?: string },
-  nowMs: number = Date.now()
-): boolean {
-  if (order.status !== 'pending_verification') return false;
-  const raw = String(order.paymentExpiresAt ?? '').trim();
-  if (!raw) return false;
-  const expiresMs = Date.parse(raw);
-  if (!Number.isFinite(expiresMs)) return false;
-  return expiresMs <= nowMs;
-}
-
-export function formatOrderCountdown(
-  expiresAtIso?: string,
-  nowMs: number = Date.now()
-): { expired: boolean; remainingMs: number; label: string } | null {
-  const raw = String(expiresAtIso ?? '').trim();
-  if (!raw) return null;
-  const expiresMs = Date.parse(raw);
-  if (!Number.isFinite(expiresMs)) return null;
-  const remainingMs = Math.max(0, expiresMs - nowMs);
-  if (remainingMs <= 0) {
-    return { expired: true, remainingMs: 0, label: '00:00' };
-  }
-  const totalSec = Math.ceil(remainingMs / 1000);
-  const hours = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-  const label =
-    hours > 0
-      ? `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
-      : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  return { expired: false, remainingMs, label };
-}

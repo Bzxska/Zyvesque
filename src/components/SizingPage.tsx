@@ -323,6 +323,8 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                         <img
                           src={product.imageUrl}
                           alt={product.name}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="h-full w-full object-contain"
                         />
@@ -381,6 +383,8 @@ export const SizingPage: React.FC<SizingPageProps> = ({
                     <img
                       src={selectedProduct.imageUrl}
                       alt={selectedProduct.name}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-contain"
                     />

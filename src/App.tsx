@@ -1,18 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { AdminDashboard } from './components/AdminDashboard';
-import { CartDrawer } from './components/CartDrawer';
 import { ZyvesqueNavbarLogo } from './components/ChromeMotifs';
-import { CollectionPage } from './components/CollectionPage';
 import { DropCountdownBanner } from './components/DropCountdownBanner';
 import { Header } from './components/Header';
 import { HeroSection } from './components/HeroSection';
 import { LookbookSection } from './components/LookbookSection';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { OrderTrackerModal } from './components/OrderTrackerModal';
+import { PackageDealsSection } from './components/PackageDealsSection';
 import { ProductGrid } from './components/ProductGrid';
-import { ProductModal } from './components/ProductModal';
-import { SizingPage } from './components/SizingPage';
 import { SpaceBackdrop } from './components/SpaceBackdrop';
 import {
   CustomTextsLayer,
@@ -21,6 +16,7 @@ import {
   type StorefrontView,
   useVisualEditor,
 } from './components/VisualTextEditor';
+
 import { DEFAULT_STORE_CONFIG } from './data/seedCatalog';
 import {
   ACTIVE_FIREBASE_DATABASE_ID,
@@ -37,7 +33,6 @@ import {
   expireOverdueOrdersAdmin,
   importStoreBackupAdmin,
   removeAdminUserAdmin,
-  resetPromoUsageAdmin,
   setProductCostAdmin,
   signInWithGoogle,
   signOutUser,
@@ -45,7 +40,6 @@ import {
   subscribeAllOrdersAdmin,
   subscribeProductCostsAdmin,
   subscribeProducts,
-  subscribePromoUsageAdmin,
   subscribeStoreConfig,
   subscribeUserOrders,
   updateOrderStatusAdmin,
@@ -60,6 +54,7 @@ import type {
   Order,
   OrderStatus,
   Product,
+  ProductBundle,
   ProductCategory,
   ProductCostMap,
   ProductSortOption,
@@ -71,6 +66,8 @@ import type {
 } from './types/store';
 import {
   type StoreBackupSnapshot,
+  BLUEPRINT_LIMITS,
+  buildBundleCartItems,
   filterProducts,
   getFirstAvailableSize,
   getNextProductReleaseMs,
@@ -92,6 +89,41 @@ import {
   savePersistedCart,
   sortProductsByOption,
 } from './utils/storeLogic';
+
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const CollectionPage = lazy(() =>
+  import('./components/CollectionPage').then((m) => ({ default: m.CollectionPage }))
+);
+const SizingPage = lazy(() =>
+  import('./components/SizingPage').then((m) => ({ default: m.SizingPage }))
+);
+const ProductModal = lazy(() =>
+  import('./components/ProductModal').then((m) => ({ default: m.ProductModal }))
+);
+const BundleModal = lazy(() =>
+  import('./components/BundleModal').then((m) => ({ default: m.BundleModal }))
+);
+const CartDrawer = lazy(() =>
+  import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer }))
+);
+const OrderTrackerModal = lazy(() =>
+  import('./components/OrderTrackerModal').then((m) => ({ default: m.OrderTrackerModal }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex min-h-[55vh] items-center justify-center px-6">
+      <div className="flex flex-col items-center gap-3 text-center">
+        <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#8E82FA]/30 border-t-[#A9A0FF]" />
+        <p className="font-mono-data text-[11px] tracking-[0.14em] text-[#9B9BC2] uppercase">
+          Ачаалж байна…
+        </p>
+      </div>
+    </div>
+  );
+}
 
 function normalizedPathname(): string {
   return window.location.pathname.replace(/\/+$/, '').toLowerCase() || '/';
@@ -118,11 +150,41 @@ function isSizingLocation(): boolean {
   return path === '/sizing' || window.location.hash === '#sizing-page';
 }
 
+function readUrlParam(key: string): string {
+  try {
+    return new URLSearchParams(window.location.search).get(key)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
 function resolveViewFromLocation(): 'store' | 'collection' | 'sizing' | 'admin' {
   if (isAdminLocation()) return 'admin';
   if (isCollectionLocation()) return 'collection';
   if (isSizingLocation()) return 'sizing';
+  const viewParam = readUrlParam('view').toLowerCase();
+  if (viewParam === 'admin') return 'admin';
+  if (viewParam === 'collection') return 'collection';
+  if (viewParam === 'sizing') return 'sizing';
+  if (readUrlParam('c') || readUrlParam('cat')) return 'collection';
   return 'store';
+}
+
+function updateUrlQueryParams(updates: Record<string, string | null>, mode: 'replace' | 'push' = 'replace'): void {
+  const url = new URL(window.location.href);
+  for (const [key, value] of Object.entries(updates)) {
+    if (!value || value === 'All') {
+      url.searchParams.delete(key);
+    } else {
+      url.searchParams.set(key, value);
+    }
+  }
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  if (mode === 'push') {
+    window.history.pushState({}, '', next);
+  } else {
+    window.history.replaceState({}, '', next);
+  }
 }
 
 export default function App() {
@@ -149,10 +211,18 @@ export default function App() {
   const [previousProjectBackup, setPreviousProjectBackup] = useState<StoreBackupSnapshot | null>(
     () => loadLastStoreBackup()
   );
-  const [selectedCategory, setSelectedCategory] = useState<'All' | ProductCategory>('All');
+  const [selectedCategory, setSelectedCategory] = useState<'All' | ProductCategory>(() => {
+    const raw = readUrlParam('cat');
+    return raw ? (raw as ProductCategory) : 'All';
+  });
+  const [selectedCollectionId, setSelectedCollectionId] = useState<'All' | string>(() => {
+    return readUrlParam('c') || 'All';
+  });
   const [sortBy, setSortBy] = useState<ProductSortOption>('featured');
   const [searchQuery, setSearchQuery] = useState('');
   const [inspectedProduct, setInspectedProduct] = useState<Product | null>(null);
+  const [inspectedBundle, setInspectedBundle] = useState<ProductBundle | null>(null);
+  const hydratedDeepLinkRef = useRef(false);
 
   // Sizing profile state
   const [heightCm, setHeightCm] = useState(175);
@@ -168,13 +238,16 @@ export default function App() {
   const [userOrders, setUserOrders] = useState<Order[]>([]);
   const [adminOrders, setAdminOrders] = useState<Order[]>([]);
   const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
-  const [promoUsage, setPromoUsage] = useState<Record<string, number>>({});
   const [productCosts, setProductCosts] = useState<ProductCostMap>({});
   const [localSessionOrders, setLocalSessionOrders] = useState<Order[]>([]);
 
   useEffect(() => {
     const syncRoute = () => {
       setView(resolveViewFromLocation());
+      const cParam = readUrlParam('c');
+      const catParam = readUrlParam('cat');
+      setSelectedCollectionId(cParam || 'All');
+      setSelectedCategory(catParam ? (catParam as ProductCategory) : 'All');
     };
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
@@ -182,6 +255,67 @@ export default function App() {
       window.removeEventListener('popstate', syncRoute);
       window.removeEventListener('hashchange', syncRoute);
     };
+  }, []);
+
+  // Hydrate shared deep links (?product=<id|sku>, ?bundle=<id>) once catalog loads
+  useEffect(() => {
+    if (!productsSynced || hydratedDeepLinkRef.current) return;
+    hydratedDeepLinkRef.current = true;
+    const productParam = readUrlParam('product').toLowerCase();
+    if (productParam) {
+      const match = products.find(
+        (p) => p.id.toLowerCase() === productParam || p.sku.toLowerCase() === productParam
+      );
+      if (match) setInspectedProduct(match);
+    }
+    const bundleParam = readUrlParam('bundle').toLowerCase();
+    if (bundleParam && storeConfig.bundles) {
+      const matchBundle = storeConfig.bundles.find((b) => b.id.toLowerCase() === bundleParam && b.active);
+      if (matchBundle) setInspectedBundle(matchBundle);
+    }
+  }, [productsSynced, products, storeConfig.bundles]);
+
+  // Keep document.title and canonical / og:url synced for SEO and clean browser tabs
+  useEffect(() => {
+    const title =
+      view === 'admin'
+        ? 'Админ самбар — Zyvesque Garments'
+        : view === 'sizing'
+        ? 'Хэмжээний заавар — Zyvesque Garments'
+        : view === 'collection'
+        ? 'Midnight Collection & Бүх цуглуулга — Zyvesque Garments'
+        : 'Zyvesque Garments — Midnight Collection & Streetwear';
+    document.title = title;
+
+    const currentUrl = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+    const ogUrl = document.querySelector('meta[property="og:url"]');
+    if (ogUrl) ogUrl.setAttribute('content', currentUrl);
+    const canonical = document.querySelector('link[rel="canonical"]');
+    if (canonical) canonical.setAttribute('href', currentUrl);
+  }, [view, selectedCollectionId, selectedCategory]);
+
+  const handleSelectCategorySynced = useCallback((cat: 'All' | ProductCategory) => {
+    setSelectedCategory(cat);
+    if (window.location.pathname === '/collection' || readUrlParam('cat')) {
+      updateUrlQueryParams({ cat: cat === 'All' ? null : cat });
+    }
+  }, []);
+
+  const handleSelectCollectionSynced = useCallback((collectionId: 'All' | string) => {
+    setSelectedCollectionId(collectionId);
+    if (window.location.pathname === '/collection' || readUrlParam('c')) {
+      updateUrlQueryParams({ c: collectionId === 'All' ? null : collectionId });
+    }
+  }, []);
+
+  const handleInspectProductSynced = useCallback((product: Product | null) => {
+    setInspectedProduct(product);
+    updateUrlQueryParams({ product: product ? product.id : null });
+  }, []);
+
+  const handleInspectBundleSynced = useCallback((bundle: ProductBundle | null) => {
+    setInspectedBundle(bundle);
+    updateUrlQueryParams({ bundle: bundle ? bundle.id : null });
   }, []);
 
   useEffect(() => {
@@ -287,12 +421,17 @@ export default function App() {
     savePersistedCart(cart);
   }, [cart]);
 
-  // Reconcile persisted cart against live catalog stock, prices, and release status
+  // Reconcile persisted cart against live catalog stock, prices, bundles, and release status
   useEffect(() => {
     if (!productsSynced) return;
     setCart((prev) => {
       if (prev.length === 0) return prev;
-      const next = reconcileCartWithCatalog(prev, products, dropClockMs);
+      const next = reconcileCartWithCatalog(
+        prev,
+        products,
+        dropClockMs,
+        storeConfigExistsInDb ? storeConfig.bundles : undefined
+      );
       if (next.length === prev.length) {
         const unchanged = next.every(
           (item, idx) =>
@@ -300,14 +439,16 @@ export default function App() {
             item.size === prev[idx].size &&
             item.quantity === prev[idx].quantity &&
             item.unitPrice === prev[idx].unitPrice &&
+            item.originalUnitPrice === prev[idx].originalUnitPrice &&
             item.name === prev[idx].name &&
+            item.bundleName === prev[idx].bundleName &&
             item.imageUrl === prev[idx].imageUrl
         );
         if (unchanged) return prev;
       }
       return next;
     });
-  }, [products, productsSynced, dropClockMs]);
+  }, [products, productsSynced, dropClockMs, storeConfig.bundles, storeConfigExistsInDb]);
 
   // Authenticated customer orders listener
   useEffect(() => {
@@ -323,12 +464,11 @@ export default function App() {
     return () => unsub();
   }, [authReady, user]);
 
-  // Authenticated admin listeners (all orders + delegated admins + promo usage)
+  // Authenticated admin listeners (all orders + delegated admins + product costs)
   useEffect(() => {
     if (!authReady || !user || !isAdmin) {
       setAdminOrders([]);
       setAdminUsers([]);
-      setPromoUsage({});
       setProductCosts({});
       return;
     }
@@ -340,10 +480,6 @@ export default function App() {
       (list) => setAdminUsers(list),
       () => setAdminUsers([])
     );
-    const unsubPromoUsage = subscribePromoUsageAdmin(
-      (usage) => setPromoUsage(usage),
-      () => setPromoUsage({})
-    );
     const unsubCosts = subscribeProductCostsAdmin(
       (costs) => setProductCosts(costs),
       () => setProductCosts({})
@@ -351,7 +487,6 @@ export default function App() {
     return () => {
       unsubOrders();
       unsubAdmins();
-      unsubPromoUsage();
       unsubCosts();
     };
   }, [authReady, user, isAdmin]);
@@ -556,8 +691,45 @@ export default function App() {
 
   const handleRemoveItem = (productId: string, size: string) => {
     setCart((prev) =>
-      prev.filter((item) => !(item.productId === productId && item.size === size))
+      prev.filter(
+        (item) => !(item.productId === productId && item.size === size && !item.bundleInstanceId)
+      )
     );
+  };
+
+  const handleAddBundleToBag = (
+    bundle: ProductBundle,
+    selections: Array<{ product: Product; size: string; quantity: number }>
+  ) => {
+    if (cart.length + selections.length > BLUEPRINT_LIMITS.maxLineItems) {
+      setBagToast(`Нэг захиалгад хамгийн ихдээ ${BLUEPRINT_LIMITS.maxLineItems} мөр бараа багтана`);
+      setTimeout(() => setBagToast(null), 2800);
+      return;
+    }
+    // Check live stock across existing cart + new bundle selections
+    for (const sel of selections) {
+      if (sel.product.unlimitedStock) continue;
+      const avail = getSizeStock(sel.product, sel.size);
+      const alreadyInCart = cart
+        .filter((it) => it.productId === sel.product.id && it.size === sel.size)
+        .reduce((sum, it) => sum + it.quantity, 0);
+      if (alreadyInCart + sel.quantity > avail) {
+        setBagToast(
+          `«${sel.product.name}» (${sel.size}) үлдэгдэл хүрэлцэхгүй байна (бэлэн: ${avail}ш)`
+        );
+        setTimeout(() => setBagToast(null), 2800);
+        return;
+      }
+    }
+    const bundleItems = buildBundleCartItems(bundle, selections);
+    setCart((prev) => [...prev, ...bundleItems]);
+    setBagToast(`«${bundle.name}» багц сагсанд нэмэгдлээ`);
+    setTimeout(() => setBagToast(null), 2600);
+    setIsCartOpen(true);
+  };
+
+  const handleRemoveBundle = (bundleInstanceId: string) => {
+    setCart((prev) => prev.filter((item) => item.bundleInstanceId !== bundleInstanceId));
   };
 
   const handleSignInGoogle = async (): Promise<User | null> => {
@@ -706,45 +878,45 @@ export default function App() {
 
   if (view === 'admin') {
     return (
-      <AdminDashboard
-        user={user}
-        isAdmin={isAdmin}
-        authReady={authReady}
-        adminChecking={adminChecking}
-        authError={authError}
-        adminOrders={adminOrders}
-        products={products}
-        storeConfig={storeConfig}
-        storeConfigExistsInDb={storeConfigExistsInDb}
-        previousProjectBackup={
-          previousProjectBackup &&
-          (previousProjectBackup.projectId !== ACTIVE_FIREBASE_PROJECT_ID ||
-            previousProjectBackup.databaseId !== ACTIVE_FIREBASE_DATABASE_ID)
-            ? previousProjectBackup
-            : null
-        }
-        adminUsers={adminUsers}
-        promoUsage={promoUsage}
-        productCosts={productCosts}
-        onSignInGoogle={handleSignInGoogle}
-        onSignOut={handleSignOut}
-        onSwitchAccount={handleSwitchGoogleAccount}
-        onBackToStore={() => {
-          setIsVisualEditMode(false);
-          backToStorefront();
-        }}
-        onEnterVisualEditor={handleEnterVisualEditor}
-        onUpdateOrderStatus={handleAdminUpdateOrderStatus}
-        onDeleteOrder={deleteOrderAdmin}
-        onUpsertProduct={handleAdminUpsertProduct}
-        onSaveProductCost={handleAdminSaveProductCost}
-        onDeleteProduct={deleteProductAdmin}
-        onImportStoreBackup={importStoreBackupAdmin}
-        onUpdateStoreConfig={handleAdminUpdateStoreConfig}
-        onResetPromoUsage={resetPromoUsageAdmin}
-        onAddAdminUser={addAdminUserAdmin}
-        onRemoveAdminUser={removeAdminUserAdmin}
-      />
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <AdminDashboard
+          user={user}
+          isAdmin={isAdmin}
+          authReady={authReady}
+          adminChecking={adminChecking}
+          authError={authError}
+          adminOrders={adminOrders}
+          products={products}
+          storeConfig={storeConfig}
+          storeConfigExistsInDb={storeConfigExistsInDb}
+          previousProjectBackup={
+            previousProjectBackup &&
+            (previousProjectBackup.projectId !== ACTIVE_FIREBASE_PROJECT_ID ||
+              previousProjectBackup.databaseId !== ACTIVE_FIREBASE_DATABASE_ID)
+              ? previousProjectBackup
+              : null
+          }
+          adminUsers={adminUsers}
+          productCosts={productCosts}
+          onSignInGoogle={handleSignInGoogle}
+          onSignOut={handleSignOut}
+          onSwitchAccount={handleSwitchGoogleAccount}
+          onBackToStore={() => {
+            setIsVisualEditMode(false);
+            backToStorefront();
+          }}
+          onEnterVisualEditor={handleEnterVisualEditor}
+          onUpdateOrderStatus={handleAdminUpdateOrderStatus}
+          onDeleteOrder={deleteOrderAdmin}
+          onUpsertProduct={handleAdminUpsertProduct}
+          onSaveProductCost={handleAdminSaveProductCost}
+          onDeleteProduct={deleteProductAdmin}
+          onImportStoreBackup={importStoreBackupAdmin}
+          onUpdateStoreConfig={handleAdminUpdateStoreConfig}
+          onAddAdminUser={addAdminUserAdmin}
+          onRemoveAdminUser={removeAdminUserAdmin}
+        />
+      </Suspense>
     );
   }
 
@@ -765,11 +937,13 @@ export default function App() {
         storeConfig={storeConfig}
         storeCategories={storeCategories}
         selectedCategory={selectedCategory}
+        selectedCollectionId={selectedCollectionId}
         sortBy={sortBy}
         searchQuery={searchQuery}
         cart={cart}
         cartCount={cartCount}
         inspectedProduct={inspectedProduct}
+        inspectedBundle={inspectedBundle}
         heightCm={heightCm}
         weightKg={weightKg}
         sizeRecommendation={sizeRecommendation}
@@ -780,14 +954,18 @@ export default function App() {
         isAdmin={isAdmin}
         authError={authError}
         combinedCustomerOrders={combinedCustomerOrders}
-        onSelectCategory={setSelectedCategory}
+        onSelectCategory={handleSelectCategorySynced}
+        onSelectCollection={handleSelectCollectionSynced}
         onSortChange={setSortBy}
         onSearchChange={setSearchQuery}
-        onInspectProduct={setInspectedProduct}
+        onInspectProduct={handleInspectProductSynced}
+        onInspectBundle={handleInspectBundleSynced}
         onQuickAdd={(p) => handleAddToBag(p, getFirstAvailableSize(p))}
         onAddToBag={handleAddToBag}
+        onAddBundleToBag={handleAddBundleToBag}
         onUpdateQty={handleUpdateQty}
         onRemoveItem={handleRemoveItem}
+        onRemoveBundle={handleRemoveBundle}
         onChangeHeight={setHeightCm}
         onChangeWeight={setWeightKg}
         onOpenCart={() => setIsCartOpen(true)}
@@ -814,11 +992,13 @@ interface StorefrontShellProps {
   storeConfig: StoreConfig;
   storeCategories: StoreCategory[];
   selectedCategory: 'All' | ProductCategory;
+  selectedCollectionId: 'All' | string;
   sortBy: ProductSortOption;
   searchQuery: string;
   cart: CartItem[];
   cartCount: number;
   inspectedProduct: Product | null;
+  inspectedBundle: ProductBundle | null;
   heightCm: number;
   weightKg: number;
   sizeRecommendation: ReturnType<typeof recommendSize>;
@@ -830,13 +1010,20 @@ interface StorefrontShellProps {
   authError: string | null;
   combinedCustomerOrders: Order[];
   onSelectCategory: (cat: 'All' | ProductCategory) => void;
+  onSelectCollection: (collectionId: 'All' | string) => void;
   onSortChange: (sort: ProductSortOption) => void;
   onSearchChange: (q: string) => void;
   onInspectProduct: (p: Product | null) => void;
+  onInspectBundle: (b: ProductBundle | null) => void;
   onQuickAdd: (p: Product) => void;
   onAddToBag: (p: Product, size: string, quantity?: number) => void;
+  onAddBundleToBag: (
+    bundle: ProductBundle,
+    selections: Array<{ product: Product; size: string; quantity: number }>
+  ) => void;
   onUpdateQty: (productId: string, size: string, delta: number) => void;
   onRemoveItem: (productId: string, size: string) => void;
+  onRemoveBundle: (bundleInstanceId: string) => void;
   onChangeHeight: (h: number) => void;
   onChangeWeight: (w: number) => void;
   onOpenCart: () => void;
@@ -860,11 +1047,13 @@ function StorefrontShell({
   storeConfig,
   storeCategories,
   selectedCategory,
+  selectedCollectionId,
   sortBy,
   searchQuery,
   cart,
   cartCount,
   inspectedProduct,
+  inspectedBundle,
   heightCm,
   weightKg,
   sizeRecommendation,
@@ -876,13 +1065,17 @@ function StorefrontShell({
   authError,
   combinedCustomerOrders,
   onSelectCategory,
+  onSelectCollection,
   onSortChange,
   onSearchChange,
   onInspectProduct,
+  onInspectBundle,
   onQuickAdd,
   onAddToBag,
+  onAddBundleToBag,
   onUpdateQty,
   onRemoveItem,
+  onRemoveBundle,
   onChangeHeight,
   onChangeWeight,
   onOpenCart,
@@ -927,37 +1120,56 @@ function StorefrontShell({
 
         <main key={view} className="view-enter relative">
           {view === 'collection' ? (
-            <CollectionPage
-              products={visibleProducts}
-              totalCatalogCount={products.length}
-              categories={storeCategories}
-              selectedCategory={selectedCategory}
-              siteContent={siteContent}
-              cardDisplay={resolveProductCardDisplay(storeConfig)}
-              onSelectCategory={onSelectCategory}
-              sortBy={sortBy}
-              onSortChange={onSortChange}
-              searchQuery={searchQuery}
-              onSearchChange={onSearchChange}
-              onInspectProduct={(p) => onInspectProduct(p)}
-              onQuickAdd={onQuickAdd}
-              onBackHome={() => onBackHome()}
-            />
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <CollectionPage
+                products={visibleProducts}
+                catalogProducts={products}
+                totalCatalogCount={products.length}
+                categories={storeCategories}
+                collections={storeConfig.collections ?? []}
+                selectedCategory={selectedCategory}
+                selectedCollectionId={selectedCollectionId}
+                onSelectCollection={onSelectCollection}
+                siteContent={siteContent}
+                cardDisplay={resolveProductCardDisplay(storeConfig)}
+                onSelectCategory={onSelectCategory}
+                sortBy={sortBy}
+                onSortChange={onSortChange}
+                searchQuery={searchQuery}
+                onSearchChange={onSearchChange}
+                onInspectProduct={(p) => onInspectProduct(p)}
+                onQuickAdd={onQuickAdd}
+                onAddToBag={onAddToBag}
+                onBackHome={() => onBackHome()}
+              />
+              {selectedCategory === 'All' && !searchQuery.trim() && (
+                <div className="mx-auto max-w-[1360px] px-4 pb-10 sm:px-6 lg:px-8">
+                  <PackageDealsSection
+                    bundles={storeConfig.bundles}
+                    products={products}
+                    onSelectBundle={(b) => onInspectBundle(b)}
+                    compact
+                  />
+                </div>
+              )}
+            </Suspense>
           ) : view === 'sizing' ? (
-            <SizingPage
-              siteContent={siteContent}
-              storeConfig={storeConfig}
-              categories={storeCategories}
-              products={products}
-              heightCm={heightCm}
-              weightKg={weightKg}
-              onChangeHeight={onChangeHeight}
-              onChangeWeight={onChangeWeight}
-              onAddToBag={onAddToBag}
-              onInspectProduct={(p) => onInspectProduct(p)}
-              onBackHome={() => onBackHome()}
-              onOpenCollectionPage={onOpenCollectionPage}
-            />
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <SizingPage
+                siteContent={siteContent}
+                storeConfig={storeConfig}
+                categories={storeCategories}
+                products={products}
+                heightCm={heightCm}
+                weightKg={weightKg}
+                onChangeHeight={onChangeHeight}
+                onChangeWeight={onChangeWeight}
+                onAddToBag={onAddToBag}
+                onInspectProduct={(p) => onInspectProduct(p)}
+                onBackHome={() => onBackHome()}
+                onOpenCollectionPage={onOpenCollectionPage}
+              />
+            </Suspense>
           ) : (
             <>
               <HeroSection
@@ -975,6 +1187,12 @@ function StorefrontShell({
                 onInspectProduct={(p) => onInspectProduct(p)}
                 onQuickAdd={onQuickAdd}
                 onOpenCollectionPage={onOpenCollectionPage}
+              />
+
+              <PackageDealsSection
+                bundles={storeConfig.bundles}
+                products={products}
+                onSelectBundle={(b) => onInspectBundle(b)}
               />
 
               <LookbookSection siteContent={siteContent} storeConfig={storeConfig} />
@@ -1081,7 +1299,7 @@ function StorefrontShell({
       <MobileBottomNav
         currentView={view}
         siteContent={siteContent}
-        isSuppressed={isCartOpen || isTrackerOpen || Boolean(inspectedProduct)}
+        isSuppressed={isCartOpen || isTrackerOpen || Boolean(inspectedProduct) || Boolean(inspectedBundle)}
         onOpenTracker={onOpenTracker}
         onOpenCollectionPage={onOpenCollectionPage}
         onOpenSizingPage={onOpenSizingPage}
@@ -1114,44 +1332,66 @@ function StorefrontShell({
         </div>
       )}
 
-      <ProductModal
-        product={inspectedProduct}
-        categories={storeCategories}
-        storeConfig={storeConfig}
-        siteContent={siteContent}
-        heightCm={heightCm}
-        weightKg={weightKg}
-        recommendedTopSize={sizeRecommendation.outOfRange ? undefined : sizeRecommendation.topSize}
-        recommendedBottomSize={
-          sizeRecommendation.outOfRange ? undefined : sizeRecommendation.bottomSize
-        }
-        onOpenSizingPage={onOpenSizingPage}
-        onClose={() => onInspectProduct(null)}
-        onAddToBag={onAddToBag}
-      />
+      <Suspense fallback={null}>
+        {inspectedProduct && (
+          <ProductModal
+            product={inspectedProduct}
+            categories={storeCategories}
+            storeConfig={storeConfig}
+            siteContent={siteContent}
+            heightCm={heightCm}
+            weightKg={weightKg}
+            recommendedTopSize={sizeRecommendation.outOfRange ? undefined : sizeRecommendation.topSize}
+            recommendedBottomSize={
+              sizeRecommendation.outOfRange ? undefined : sizeRecommendation.bottomSize
+            }
+            onOpenSizingPage={onOpenSizingPage}
+            onClose={() => onInspectProduct(null)}
+            onAddToBag={onAddToBag}
+          />
+        )}
 
-      <CartDrawer
-        isOpen={isCartOpen}
-        onClose={onCloseCart}
-        cart={cart}
-        products={products}
-        storeConfig={storeConfig}
-        siteContent={siteContent}
-        user={user}
-        onUpdateQty={onUpdateQty}
-        onRemoveItem={onRemoveItem}
-        onSubmitOrder={onSubmitOrder}
-        onOpenTracker={onOpenTracker}
-      />
+        {inspectedBundle && (
+          <BundleModal
+            bundle={inspectedBundle}
+            products={products}
+            recommendedTopSize={sizeRecommendation.outOfRange ? undefined : sizeRecommendation.topSize}
+            recommendedBottomSize={
+              sizeRecommendation.outOfRange ? undefined : sizeRecommendation.bottomSize
+            }
+            onClose={() => onInspectBundle(null)}
+            onAddBundleToBag={onAddBundleToBag}
+          />
+        )}
 
-      <OrderTrackerModal
-        isOpen={isTrackerOpen}
-        onClose={onCloseTracker}
-        user={user}
-        orders={combinedCustomerOrders}
-        siteContent={siteContent}
-        onSignInGoogle={onSignInGoogle}
-      />
+        {isCartOpen && (
+          <CartDrawer
+            isOpen={isCartOpen}
+            onClose={onCloseCart}
+            cart={cart}
+            products={products}
+            storeConfig={storeConfig}
+            siteContent={siteContent}
+            user={user}
+            onUpdateQty={onUpdateQty}
+            onRemoveItem={onRemoveItem}
+            onRemoveBundle={onRemoveBundle}
+            onSubmitOrder={onSubmitOrder}
+            onOpenTracker={onOpenTracker}
+          />
+        )}
+
+        {isTrackerOpen && (
+          <OrderTrackerModal
+            isOpen={isTrackerOpen}
+            onClose={onCloseTracker}
+            user={user}
+            orders={combinedCustomerOrders}
+            siteContent={siteContent}
+            onSignInGoogle={onSignInGoogle}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

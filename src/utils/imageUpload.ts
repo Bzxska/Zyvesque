@@ -53,9 +53,148 @@ function encodeCanvasToDataUrl(
   return working.toDataURL('image/jpeg', 0.55);
 }
 
+/**
+ * Trims excessive transparent or uniform solid margins baked into garment photos
+ * once at upload time so storefronts never need expensive runtime pixel scans.
+ */
+export function trimCanvasMargins(canvas: HTMLCanvasElement): HTMLCanvasElement {
+  const naturalW = canvas.width;
+  const naturalH = canvas.height;
+  if (!naturalW || !naturalH) return canvas;
+
+  const sampleMax = 360;
+  const sampleScale = Math.min(1, sampleMax / Math.max(naturalW, naturalH));
+  const sw = Math.max(1, Math.round(naturalW * sampleScale));
+  const sh = Math.max(1, Math.round(naturalH * sampleScale));
+
+  const sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = sw;
+  sampleCanvas.height = sh;
+  const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+  if (!sctx) return canvas;
+
+  let data: Uint8ClampedArray;
+  try {
+    sctx.drawImage(canvas, 0, 0, sw, sh);
+    data = sctx.getImageData(0, 0, sw, sh).data;
+  } catch {
+    return canvas;
+  }
+
+  let borderTransparentCount = 0;
+  let borderTotal = 0;
+  for (let x = 0; x < sw; x += 1) {
+    borderTotal += 2;
+    if (data[x * 4 + 3] < 24) borderTransparentCount += 1;
+    if (data[((sh - 1) * sw + x) * 4 + 3] < 24) borderTransparentCount += 1;
+  }
+  for (let y = 1; y < sh - 1; y += 1) {
+    borderTotal += 2;
+    if (data[y * sw * 4 + 3] < 24) borderTransparentCount += 1;
+    if (data[(y * sw + (sw - 1)) * 4 + 3] < 24) borderTransparentCount += 1;
+  }
+
+  const useAlphaTrim = borderTransparentCount / Math.max(1, borderTotal) > 0.7;
+
+  let minX = sw;
+  let minY = sh;
+  let maxX = -1;
+  let maxY = -1;
+
+  if (useAlphaTrim) {
+    for (let y = 0; y < sh; y += 1) {
+      for (let x = 0; x < sw; x += 1) {
+        if (data[(y * sw + x) * 4 + 3] > 20) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+  } else {
+    const corners: Array<[number, number, number]> = [
+      [0, 0, 0],
+      [sw - 1, 0, 0],
+      [0, sh - 1, 0],
+      [sw - 1, sh - 1, 0],
+    ].map(([cx, cy]) => {
+      const off = (cy * sw + cx) * 4;
+      return [data[off], data[off + 1], data[off + 2]];
+    });
+
+    const ref = corners[0];
+    const cornersMatch = corners.every(
+      (c) => colorDist(c[0], c[1], c[2], ref[0], ref[1], ref[2]) <= 26
+    );
+    if (!cornersMatch) return canvas;
+
+    let uniformBorderCount = 0;
+    for (let x = 0; x < sw; x += 1) {
+      const top = x * 4;
+      const bot = ((sh - 1) * sw + x) * 4;
+      if (colorDist(data[top], data[top + 1], data[top + 2], ref[0], ref[1], ref[2]) <= 28) {
+        uniformBorderCount += 1;
+      }
+      if (colorDist(data[bot], data[bot + 1], data[bot + 2], ref[0], ref[1], ref[2]) <= 28) {
+        uniformBorderCount += 1;
+      }
+    }
+    for (let y = 1; y < sh - 1; y += 1) {
+      const left = y * sw * 4;
+      const right = (y * sw + (sw - 1)) * 4;
+      if (colorDist(data[left], data[left + 1], data[left + 2], ref[0], ref[1], ref[2]) <= 28) {
+        uniformBorderCount += 1;
+      }
+      if (colorDist(data[right], data[right + 1], data[right + 2], ref[0], ref[1], ref[2]) <= 28) {
+        uniformBorderCount += 1;
+      }
+    }
+    if (uniformBorderCount / Math.max(1, borderTotal) < 0.88) return canvas;
+
+    for (let y = 0; y < sh; y += 1) {
+      for (let x = 0; x < sw; x += 1) {
+        const off = (y * sw + x) * 4;
+        if (colorDist(data[off], data[off + 1], data[off + 2], ref[0], ref[1], ref[2]) > 26) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+  }
+
+  if (maxX <= minX || maxY <= minY) return canvas;
+
+  const contentW = maxX - minX + 1;
+  const contentH = maxY - minY + 1;
+  const wRatio = contentW / sw;
+  const hRatio = contentH / sh;
+  if ((wRatio > 0.92 && hRatio > 0.92) || wRatio < 0.14 || hRatio < 0.14) return canvas;
+
+  const invScale = 1 / sampleScale;
+  const padX = Math.round(contentW * invScale * 0.025);
+  const padY = Math.round(contentH * invScale * 0.025);
+  const cropX = Math.max(0, Math.floor(minX * invScale) - padX);
+  const cropY = Math.max(0, Math.floor(minY * invScale) - padY);
+  const cropRight = Math.min(naturalW, Math.ceil((maxX + 1) * invScale) + padX);
+  const cropBottom = Math.min(naturalH, Math.ceil((maxY + 1) * invScale) + padY);
+  const cropW = Math.max(1, cropRight - cropX);
+  const cropH = Math.max(1, cropBottom - cropY);
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = cropW;
+  outCanvas.height = cropH;
+  const octx = outCanvas.getContext('2d');
+  if (!octx) return canvas;
+  octx.drawImage(canvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+  return outCanvas;
+}
+
 export async function compressImageToDataUrl(
   file: File,
-  options?: { maxDim?: number; maxChars?: number }
+  options?: { maxDim?: number; maxChars?: number; trim?: boolean }
 ): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Зөвхөн зураг (JPG, PNG, WebP) файл оруулна уу.');
@@ -63,6 +202,7 @@ export async function compressImageToDataUrl(
 
   const maxDim = options?.maxDim ?? 880;
   const maxChars = options?.maxChars ?? 190000;
+  const shouldTrim = options?.trim ?? true;
 
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -86,8 +226,10 @@ export async function compressImageToDataUrl(
     }
     ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    const hasAlpha = canvasHasTransparency(ctx, targetW, targetH);
-    return encodeCanvasToDataUrl(canvas, maxChars, hasAlpha);
+    const trimmed = shouldTrim ? trimCanvasMargins(canvas) : canvas;
+    const tctx = trimmed.getContext('2d') ?? ctx;
+    const hasAlpha = canvasHasTransparency(tctx, trimmed.width, trimmed.height);
+    return encodeCanvasToDataUrl(trimmed, maxChars, hasAlpha);
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -296,7 +438,8 @@ export async function removeBackgroundFromImage(
   }
 
   ctx.putImageData(imageData, 0, 0);
-  return encodeCanvasToDataUrl(canvas, maxChars, true);
+  const trimmed = trimCanvasMargins(canvas);
+  return encodeCanvasToDataUrl(trimmed, maxChars, true);
 }
 
 /**
@@ -338,13 +481,14 @@ export async function uploadImageDataUrlToServer(
 export async function uploadProductImageToServer(
   file: File,
   idToken: string | null | undefined,
-  options?: { maxDim?: number; maxChars?: number; prefix?: string }
+  options?: { maxDim?: number; maxChars?: number; prefix?: string; trim?: boolean }
 ): Promise<{ url: string; storedOnServer: boolean }> {
   // When uploading to the Express server we can preserve higher visual quality
-  // (up to ~1280px), while keeping a safe compressed fallback for direct Firestore storage.
+  // (up to ~1200px), while keeping a safe compressed fallback for direct Firestore storage.
   const serverReadyDataUrl = await compressImageToDataUrl(file, {
     maxDim: options?.maxDim ?? 1200,
     maxChars: idToken ? 1_400_000 : (options?.maxChars ?? 135000),
+    trim: options?.trim ?? true,
   });
 
   if (idToken) {
@@ -364,6 +508,7 @@ export async function uploadProductImageToServer(
       : await compressImageToDataUrl(file, {
           maxDim: Math.min(820, options?.maxDim ?? 820),
           maxChars: options?.maxChars ?? 135000,
+          trim: options?.trim ?? true,
         });
   return { url: firestoreSafeDataUrl, storedOnServer: false };
 }

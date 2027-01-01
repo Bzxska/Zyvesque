@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { AlertCircle, ArrowLeft, Check, Clock, Copy, Landmark, Minus, Plus, Tag, Trash2, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, Clock, Copy, Landmark, Layers, Minus, Plus, Trash2, X } from 'lucide-react';
 import type {
   CartItem,
   CheckoutFieldErrors,
@@ -22,15 +22,13 @@ import {
   buildDefaultTransferRef,
   buildFormattedShippingAddress,
   calculateOrderSummary,
-  calculateSubtotal,
   formatCurrency,
   formatOrderCountdown,
   getSizeStock,
+  groupCartForDisplay,
   validateCheckoutForm,
-  validatePromoCode,
   validateStructuredDeliveryAddress,
 } from '../utils/storeLogic';
-import { getPromoUsageCount } from '../services/firestoreService';
 import { MotifRenderer } from './ChromeMotifs';
 
 interface CartDrawerProps {
@@ -43,6 +41,7 @@ interface CartDrawerProps {
   user?: User | null;
   onUpdateQty: (productId: string, size: string, delta: number) => void;
   onRemoveItem: (productId: string, size: string) => void;
+  onRemoveBundle?: (bundleInstanceId: string) => void;
   onSubmitOrder: (form: CheckoutFormInput) => Promise<Order>;
   onOpenTracker: () => void;
 }
@@ -59,6 +58,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   user,
   onUpdateQty,
   onRemoveItem,
+  onRemoveBundle,
   onSubmitOrder,
   onOpenTracker,
 }) => {
@@ -71,12 +71,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [fieldErrors, setFieldErrors] = useState<CheckoutFieldErrors>({});
   const [confirmedMemoIdentity, setConfirmedMemoIdentity] = useState(false);
   const [memoConfirmError, setMemoConfirmError] = useState<string | null>(null);
-
-  const [promoInput, setPromoInput] = useState('');
-  const [appliedPromoCode, setAppliedPromoCode] = useState<string | undefined>(undefined);
-  const [promoFeedback, setPromoFeedback] = useState<string | null>(null);
-  const [promoUsageCounts, setPromoUsageCounts] = useState<Record<string, number>>({});
-  const [checkingPromo, setCheckingPromo] = useState(false);
 
   const [form, setForm] = useState<CheckoutFormInput>({
     customerName: '',
@@ -127,52 +121,13 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const totals = calculateOrderSummary(cart, storeConfig, appliedPromoCode, {
-    usageCounts: promoUsageCounts,
-  });
-  const activePromoConfigured = (storeConfig.promoCodes ?? []).some((p) => p.active);
+  const totals = calculateOrderSummary(cart, storeConfig);
+  const displayEntries = groupCartForDisplay(cart);
 
   const getItemMaxStock = (item: CartItem): number | null => {
     const product = products.find((p) => p.id === item.productId);
     if (!product || product.unlimitedStock) return null;
     return getSizeStock(product, item.size);
-  };
-
-  const handleApplyPromo = async () => {
-    const normalized = promoInput.trim().toUpperCase();
-    const subtotal = calculateSubtotal(cart);
-    const matched = (storeConfig.promoCodes ?? []).find(
-      (p) => p.code.trim().toUpperCase() === normalized
-    );
-
-    let nextUsageCounts = promoUsageCounts;
-    if (matched && matched.active && typeof matched.maxUses === 'number' && matched.maxUses > 0) {
-      setCheckingPromo(true);
-      try {
-        const liveUsed = await getPromoUsageCount(matched.code);
-        nextUsageCounts = { ...promoUsageCounts, [matched.code.toUpperCase()]: liveUsed };
-        setPromoUsageCounts(nextUsageCounts);
-      } finally {
-        setCheckingPromo(false);
-      }
-    }
-
-    const check = validatePromoCode(promoInput, subtotal, storeConfig.promoCodes, {
-      usageCounts: nextUsageCounts,
-    });
-    if (!check.valid || !check.promo) {
-      setPromoFeedback(check.error ?? 'Промо код хүчингүй байна.');
-      return;
-    }
-    setAppliedPromoCode(check.promo.code);
-    setPromoInput(check.promo.code);
-    setPromoFeedback(null);
-  };
-
-  const handleClearPromo = () => {
-    setAppliedPromoCode(undefined);
-    setPromoInput('');
-    setPromoFeedback(null);
   };
 
   const handleCopy = async (label: string, value: string) => {
@@ -226,7 +181,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       shippingAddress: formattedAddress,
       postalCode: form.postalCode.trim() || '00000',
       bankTransferRef: buildDefaultTransferRef(form.customerName, form.customerPhone),
-      promoCode: totals.appliedPromoCode,
     };
     const addressValidation = validateStructuredDeliveryAddress(addressParts);
     const validation = validateCheckoutForm(preparedForm);
@@ -244,35 +198,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
     setSubmitting(true);
     try {
-      if (appliedPromoCode) {
-        const liveUsed = await getPromoUsageCount(appliedPromoCode);
-        const refreshedCounts = {
-          ...promoUsageCounts,
-          [appliedPromoCode.toUpperCase()]: liveUsed,
-        };
-        setPromoUsageCounts(refreshedCounts);
-        const recheck = validatePromoCode(
-          appliedPromoCode,
-          calculateSubtotal(cart),
-          storeConfig.promoCodes,
-          { usageCounts: refreshedCounts }
-        );
-        if (!recheck.valid) {
-          setAppliedPromoCode(undefined);
-          setPromoFeedback(recheck.error ?? 'Промо код хүчингүй болсон байна.');
-          setSubmitError(
-            `${recheck.error ?? 'Промо код хүчингүй болсон байна.'} Шинэчлэгдсэн дүнгээ шалгаад дахин илгээнэ үү.`
-          );
-          setSubmitting(false);
-          return;
-        }
-      }
-
       const order = await onSubmitOrder(preparedForm);
       setConfirmedOrder(order);
       setConfirmedMemoIdentity(false);
-      setAppliedPromoCode(undefined);
-      setPromoInput('');
       setStep('receipt');
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Банкны шилжүүлгийн захиалга илгээж чадсангүй.');
@@ -347,7 +275,89 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 </div>
               ) : (
                 <ul className="divide-y divide-[rgba(132,124,250,0.14)]">
-                  {cart.map((item) => {
+                  {displayEntries.map((entry) => {
+                    if (entry.kind === 'bundle') {
+                      return (
+                        <li key={entry.instanceId} className="py-4">
+                          <div className="rounded-md border border-[rgba(132,124,250,0.3)] bg-[#0E0D26]/80 p-3.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="font-pixel inline-flex items-center gap-1 text-[10px] tracking-[0.12em] text-[#A9A0FF]">
+                                  <Layers className="h-3 w-3" aria-hidden="true" />
+                                  БАГЦ САНАЛ
+                                </span>
+                                <p className="mt-0.5 text-sm font-semibold text-[#F2F0FA]">
+                                  {entry.bundleName}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => onRemoveBundle?.(entry.instanceId)}
+                                aria-label={`${entry.bundleName} багц хасах`}
+                                className="text-[#9B9BC2] hover:text-rose-400 cursor-pointer"
+                              >
+                                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                              </button>
+                            </div>
+
+                            <ul className="mt-2.5 space-y-2 border-t border-[rgba(132,124,250,0.14)] pt-2.5">
+                              {entry.items.map((sub) => (
+                                <li
+                                  key={`${entry.instanceId}-${sub.productId}-${sub.size}`}
+                                  className="flex items-center gap-2.5 text-xs"
+                                >
+                                  <div className="flex h-11 w-10 shrink-0 items-center justify-center overflow-hidden rounded border border-[rgba(132,124,250,0.2)] bg-[#050512] p-0.5">
+                                    {sub.imageUrl ? (
+                                      <img
+                                        src={sub.imageUrl}
+                                        alt={sub.name}
+                                        loading="lazy"
+                                        decoding="async"
+                                        referrerPolicy="no-referrer"
+                                        className="h-full w-full object-contain"
+                                      />
+                                    ) : (
+                                      <MotifRenderer motifType={sub.motifType} className="h-7 w-7" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate font-medium text-[#E5E2FA]">
+                                      {sub.quantity > 1 && (
+                                        <span className="font-mono-data mr-1 text-[#A9A0FF]">
+                                          {sub.quantity}×
+                                        </span>
+                                      )}
+                                      {sub.name}
+                                    </p>
+                                    <p className="text-[11px] text-[#9B9BC2]">Хэмжээ: {sub.size}</p>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+
+                            <div className="mt-3 flex items-center justify-between border-t border-[rgba(132,124,250,0.14)] pt-2.5">
+                              <div className="flex items-center gap-2 text-[11px]">
+                                {entry.regularTotal > entry.bundleTotal && (
+                                  <span className="font-mono-data text-[#8A8AB4] line-through">
+                                    {formatCurrency(entry.regularTotal)}
+                                  </span>
+                                )}
+                                {entry.savingsAmount > 0 && (
+                                  <span className="font-mono-data rounded bg-emerald-500/15 px-1.5 py-0.5 font-medium text-emerald-300">
+                                    -{formatCurrency(entry.savingsAmount)}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="font-mono-data text-sm font-semibold text-[#F2F0FA]">
+                                {formatCurrency(entry.bundleTotal)}
+                              </p>
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    }
+
+                    const item = entry.item;
                     const maxAvail = getItemMaxStock(item);
                     const atLimit = maxAvail !== null && item.quantity >= maxAvail;
                     return (
@@ -357,6 +367,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                             <img
                               src={item.imageUrl}
                               alt={item.name}
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               className="h-full w-full object-contain"
                             />
@@ -1100,61 +1112,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         {/* Drawer Footer */}
         {step !== 'receipt' && cart.length > 0 && (
           <div className="border-t border-[rgba(132,124,250,0.18)] bg-[#09081B] px-6 py-4">
-            {step === 'bag' && (activePromoConfigured || appliedPromoCode) && (
-              <div className="mb-3 border-b border-[rgba(132,124,250,0.12)] pb-3">
-                {totals.appliedPromoCode ? (
-                  <div className="flex items-center justify-between rounded border border-emerald-500/30 bg-emerald-950/25 px-3 py-1.5 text-xs">
-                    <span className="inline-flex items-center gap-1.5 text-emerald-300">
-                      <Tag className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span className="font-mono-data font-semibold">
-                        {totals.appliedPromoCode}
-                      </span>
-                      <span>(-{formatCurrency(totals.discountAmount)})</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleClearPromo}
-                      className="text-[11px] text-[#9B9BC2] hover:text-white cursor-pointer"
-                    >
-                      Арилгах
-                    </button>
-                  </div>
-                ) : (
-                  <div>
-                    <div className="flex gap-2">
-                      <label htmlFor="cart-promo-input" className="sr-only">
-                        Промо код
-                      </label>
-                      <input
-                        id="cart-promo-input"
-                        type="text"
-                        value={promoInput}
-                        onChange={(e) => {
-                          setPromoInput(e.target.value.toUpperCase());
-                          if (promoFeedback) setPromoFeedback(null);
-                        }}
-                        placeholder="Промо код оруулах (ж.нь: ZYV10)"
-                        className="font-mono-data flex-1 rounded border border-[rgba(132,124,250,0.22)] bg-[#050512] px-3 py-1.5 text-xs text-[#F2F0FA] placeholder-[#8282AE] focus:border-[#8E82FA] focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={checkingPromo}
-                        onClick={() => void handleApplyPromo()}
-                        className="rounded border border-[rgba(132,124,250,0.3)] bg-[#100F28] px-3 py-1.5 text-xs font-medium text-[#C6C0FF] hover:border-[#8E82FA] hover:text-white disabled:opacity-50 cursor-pointer"
-                      >
-                        {checkingPromo ? 'Шалгаж байна...' : 'Хэрэглэх'}
-                      </button>
-                    </div>
-                    {(promoFeedback || totals.promoError) && (
-                      <p className="mt-1 text-[11px] text-amber-300">
-                        {promoFeedback ?? totals.promoError}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
             <div className="space-y-1.5 text-xs">
               <div className="flex justify-between text-[#9B9BC2]">
                 <span>{siteContent.cartSubtotalLabel}</span>
@@ -1162,14 +1119,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   {formatCurrency(totals.subtotal)}
                 </span>
               </div>
-              {totals.discountAmount > 0 && (
-                <div className="flex justify-between text-emerald-300">
-                  <span>Хөнгөлөлт ({totals.appliedPromoCode})</span>
-                  <span className="font-mono-data">
-                    -{formatCurrency(totals.discountAmount)}
-                  </span>
-                </div>
-              )}
               <div className="flex justify-between text-[#9B9BC2]">
                 <span>{siteContent.cartShippingLabel}</span>
                 <span className="font-mono-data text-[#F2F0FA]">
